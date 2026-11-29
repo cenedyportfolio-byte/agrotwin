@@ -72,8 +72,8 @@ class Settings(BaseSettings):
     # passages / structured field JSON than smaller models — see docs/DEV_NOTES.md.
     # Ollama's own default port is 11434 (not 11435 — a prior mismatch here
     # meant the assistant could never reach Ollama even once installed).
-    ollama_base_url: str = "http://127.0.0.1:11434"
-    ollama_model: str = "qwen2.5:14b-instruct-q4_K_M"
+    ollama_base_url: str = "http://127.0.0.1:11435"
+    ollama_model: str = "llama3.2:3b"
     ollama_timeout_s: float = 90.0
 
     # Sign-in (app/auth.py). Farmers mostly use phones: a long session saves

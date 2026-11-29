@@ -9,6 +9,7 @@ import { api } from "@/lib/api";
 import { useDigitalTwinStore } from "@/lib/digitalTwinStore";
 import { CesiumToolbar } from "@/components/cesium/CesiumToolbar";
 import { LayerControls } from "@/components/cesium/LayerControls";
+import { MapControls } from "@/components/cesium/MapControls";
 import { DetectionPanel } from "@/components/cesium/DetectionPanel";
 import { GcpPanel } from "@/components/cesium/GcpPanel";
 import { MethodBadge, MockDataBadge } from "@/components/dashboard/StatusPill";
@@ -275,6 +276,13 @@ export default function DigitalTwinPage({ params }: { params: Promise<{ id: stri
             control and, being the same width-stretching row, sat directly under
             the host's title chip where it could not be reached. */}
         {!embedded && <CesiumToolbar />}
+      </div>
+
+      {/* zoom in / zoom out / locate — Google Maps style, bottom-right above the status bar */}
+      <div
+        className={`pointer-events-none absolute right-2 sm:right-4 bottom-14 sm:bottom-20 z-20 mb-[env(safe-area-inset-bottom)] mr-[env(safe-area-inset-right)] ${embedded ? "hidden" : ""}`}
+      >
+        <MapControls />
       </div>
 
       {/* layer controls — in the app, its own Layers sheet replaces them (here they sat under the app's title) */}

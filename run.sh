@@ -27,7 +27,25 @@ if [ -z "$PY" ]; then
   echo "WARNING: no Python with CUDA torch found - processing will run on the CPU"
 fi
 echo "backend python: $PY"
+
+# cuDNN and other NVIDIA pip-package libraries live inside site-packages;
+# add them to LD_LIBRARY_PATH so torch.nn.functional.conv2d finds cuDNN.
+NV_LIBS=$("$PY" -c "import glob,site;print(':'.join(p for sp in site.getsitepackages() for p in sorted(glob.glob(f'{sp}/nvidia/*/lib'))))" 2>/dev/null || true)
+if [ -n "$NV_LIBS" ]; then
+  export LD_LIBRARY_PATH="${NV_LIBS}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  echo "NVIDIA libs added to LD_LIBRARY_PATH"
+fi
+
 ( cd backend && "$PY" -m scripts.relocate_paths >/dev/null ) || true
+
+# Auto-detect local Ollama: default service (11435 from ollama-agrotwin, or 11434)
+if [ -z "${AGROTWIN_OLLAMA_BASE_URL:-}" ]; then
+  if curl -s --max-time 0.5 http://127.0.0.1:11435/api/tags >/dev/null 2>&1; then
+    export AGROTWIN_OLLAMA_BASE_URL="http://127.0.0.1:11435"
+    export AGROTWIN_OLLAMA_MODEL="${AGROTWIN_OLLAMA_MODEL:-llama3.2:3b}"
+    echo "Ollama detected on port 11435 (model: $AGROTWIN_OLLAMA_MODEL)"
+  fi
+fi
 
 cleanup() { kill 0 2>/dev/null || true; }
 trap cleanup EXIT INT TERM

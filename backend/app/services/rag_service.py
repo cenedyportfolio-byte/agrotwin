@@ -31,7 +31,7 @@ STOPWORDS = {
 }
 K1, B = 1.5, 0.75
 MIN_SCORE = 1.0
-SNIPPET_CHARS = 420
+SNIPPET_CHARS = 600
 
 
 @dataclass

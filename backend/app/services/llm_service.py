@@ -30,6 +30,8 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
+RAG_PASSAGES = 5  # knowledge-base sections handed to the model per question
+
 TYPE_LABEL = {
     "bare_soil": "bare soil",
     "low_crop_density": "low crop density",
@@ -161,8 +163,42 @@ def build_field_context(
     return context
 
 
-def _query_ollama(question: str, context: dict, passages: list) -> str | None:
-    """Queries local Ollama instance running the offline model (e.g. llama3.2:3b)."""
+def _resolve_ollama() -> tuple[str, str] | None:
+    """Finds an active Ollama URL and model. Tries configured settings first,
+    then probes standard ports (11435, 11434) and picks an installed model."""
+    candidate_urls = [settings.ollama_base_url.rstrip("/")]
+    for alt in ("http://127.0.0.1:11435", "http://127.0.0.1:11434"):
+        if alt not in candidate_urls:
+            candidate_urls.append(alt)
+
+    for base in candidate_urls:
+        try:
+            req = urllib.request.Request(f"{base}/api/tags", headers={"Content-Type": "application/json"}, method="GET")
+            with urllib.request.urlopen(req, timeout=1.5) as resp:
+                if resp.status == 200:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    installed = [m.get("name") for m in data.get("models", []) if m.get("name")]
+                    if not installed:
+                        continue
+                    if settings.ollama_model in installed:
+                        return base, settings.ollama_model
+                    for m in installed:
+                        if m.startswith(settings.ollama_model.split(":")[0]):
+                            return base, m
+                    return base, installed[0]
+        except Exception:
+            continue
+    return None
+
+
+def _query_ollama(question: str, context: dict, passages: list) -> tuple[str, str] | None:
+    """Queries local Ollama instance running an offline model (e.g. llama3.2:3b, qwen2.5).
+    Returns (response_text, model_name) on success, or None on failure."""
+    resolved = _resolve_ollama()
+    if not resolved:
+        return None
+    base_url, model_name = resolved
+
     system_prompt = (
         "You are AgroTwin's AI Agricultural Assistant, an expert in precision agriculture, "
         "drone remote sensing, and soybean agronomy. You communicate in clear, farmer-friendly, "
@@ -172,11 +208,15 @@ def _query_ollama(question: str, context: dict, passages: list) -> str | None:
         "2. Do not invent diagnoses, crop diseases, or specific chemical/pesticide recommendations without ground confirmation.\n"
         "3. Explain vegetation metrics (NDVI, NDRE, ExG, health percentages) clearly and provide practical actionable advice (e.g., ground truthing, checking drainage, scouting weed patches or soil compaction in problem zones).\n"
         "4. If asked about who you are or general agronomy questions, introduce yourself politely and provide helpful context about the field.\n"
-        "5. This reply is shown in a phone-sized chat bubble, not a printed report. Write it like a text message: "
-        "short plain sentences, 2-4 short paragraphs at most. Do NOT use markdown headings (no #, ##, ###) or "
-        "horizontal rules, and do not bold whole sentences. Use a short bullet list (plain \"-\" lines, no bold) "
-        "only when there are three or more genuinely separate items to list; otherwise just write sentences. "
-        "You may bold ONE or two key numbers or terms with **like this** if it truly helps, never more."
+        "5. This reply is shown in a phone chat, not a printed report. Give a complete, useful answer: use the "
+        "details in the reference notes (identification clues, timing, weed size, herbicide groups, what to check in "
+        "the field) instead of only summarising them, in short plain sentences, up to 5 short paragraphs. Do NOT use "
+        "markdown headings (no #, ##, ###) or horizontal rules, and do not bold whole sentences. Use a bullet list "
+        "(plain \"-\" lines, no bold) when there are three or more separate items such as ID clues or steps. "
+        "You may bold ONE or two key numbers or terms with **like this** if it truly helps, never more.\n"
+        "6. Herbicides: name only herbicide groups or active ingredients that the reference notes give for soybeans. "
+        "Never suggest turf, lawn or ornamental products for a soybean field. When herbicides come up, remind the "
+        "farmer to follow the label and to check which herbicide trait their soybean variety has."
     )
 
     field_summary = json.dumps(context, indent=2)
@@ -189,17 +229,20 @@ def _query_ollama(question: str, context: dict, passages: list) -> str | None:
     )
 
     payload = {
-        "model": settings.ollama_model,
+        "model": model_name,
         "prompt": prompt,
         "system": system_prompt,
         "stream": False,
         "options": {
             "temperature": 0.3,
-            "num_predict": 512,
+            "num_predict": 900,
+            # room for the field context plus RAG_PASSAGES notes; at Ollama's
+            # default window a long prompt loses its start (the field data)
+            "num_ctx": 8192,
         },
     }
 
-    url = f"{settings.ollama_base_url.rstrip('/')}/api/generate"
+    url = f"{base_url}/api/generate"
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         url,
@@ -214,7 +257,7 @@ def _query_ollama(question: str, context: dict, passages: list) -> str | None:
                 res_data = json.loads(response.read().decode("utf-8"))
                 ans = res_data.get("response", "").strip()
                 if ans:
-                    return ans
+                    return ans, model_name
     except Exception as e:
         logger.warning("Ollama query to %s failed (%s), falling back to template responder", url, e)
         return None
@@ -313,16 +356,16 @@ def answer_question(question: str, context: dict) -> tuple[str, str, list[dict]]
     knowledge-base passages that match the question, returned as sources."""
     from app.services import rag_service
 
-    passages = rag_service.search(question, k=3)
+    passages = rag_service.search(question, k=RAG_PASSAGES)
     sources = [p.as_dict() for p in passages]
 
     if context.get("analysis_available"):
         ollama_response = _query_ollama(question, context, passages)
         if ollama_response:
-            return ollama_response, f"ollama:{settings.ollama_model}", sources
+            ans, model_name = ollama_response
+            return ans, f"ollama:{model_name}", sources
 
     answer = _template_answer(question, context)
-    if passages:
-        top = passages[0]
-        answer += f"\n\nFrom the knowledge base — {top.title}, {top.section}: {top.snippet()}"
+    for p in passages[:2]:
+        answer += f"\n\nFrom the knowledge base — {p.title}, {p.section}: {p.snippet()}"
     return answer, "template", sources

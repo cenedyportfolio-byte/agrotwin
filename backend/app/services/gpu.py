@@ -9,8 +9,11 @@ GPU with torch, falling back to numpy when CUDA is unavailable.
 
 from __future__ import annotations
 
+import ctypes
+import glob
 import logging
 import os
+import site
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -24,9 +27,39 @@ R = TypeVar("R")
 # Leave room for the Ollama model (~9.5 GB when loaded) and the desktop.
 GPU_HEADROOM_BYTES = 1_500_000_000
 
+_nvidia_libs_loaded = False
+
+
+def _preload_nvidia_libs() -> None:
+    """Preload NVIDIA pip-installed shared libraries (cuDNN, NCCL, etc.) so
+    ``torch.nn.functional.conv2d`` finds every cuDNN sub-library at runtime.
+
+    The ``nvidia-cudnn-cu*`` pip package installs ``.so`` files into
+    ``site-packages/nvidia/cudnn/lib/`` which is **not** on
+    ``LD_LIBRARY_PATH`` by default, causing
+    ``CUDNN_STATUS_SUBLIBRARY_VERSION_MISMATCH`` the first time cuDNN is
+    invoked.
+    """
+    global _nvidia_libs_loaded
+    if _nvidia_libs_loaded:
+        return
+    _nvidia_libs_loaded = True
+    try:
+        for sp in site.getsitepackages():
+            for libdir in sorted(glob.glob(f"{sp}/nvidia/*/lib")):
+                for so in sorted(glob.glob(f"{libdir}/*.so*")):
+                    try:
+                        ctypes.CDLL(so, mode=ctypes.RTLD_GLOBAL)
+                    except OSError:
+                        pass
+        log.debug("NVIDIA pip-package libs preloaded")
+    except Exception:
+        log.debug("NVIDIA pip-package lib preload skipped", exc_info=True)
+
 
 def cuda_torch():
     """torch with a usable CUDA device, or None."""
+    _preload_nvidia_libs()
     try:
         import torch
     except ImportError:

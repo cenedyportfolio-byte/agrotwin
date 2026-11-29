@@ -1,0 +1,67 @@
+# AgroTwin v2 Conda Environment Specification
+#
+# Target platform: Linux (x86_64) or Windows (x86_64) with NVIDIA CUDA GPU
+# Python runtime: Python 3.11 / 3.12 with CUDA 12.6+ / 13.0+ PyTorch
+#
+# Create:
+#   conda env create -f environment.yml
+# Activate:
+#   conda activate agrotwin
+# Verify:
+#   python -c "import torch; print('CUDA Available:', torch.cuda.is_available(), 'Device:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU')"
+
+name: agrotwin
+channels:
+  - conda-forge
+  - pytorch
+  - nvidia
+  - defaults
+dependencies:
+  - python=3.11
+  - pip
+  - wheel
+  - setuptools
+  - bzip2
+  - ca-certificates
+  - openssl
+  - libsqlite
+  - packaging
+  - numpy>=1.26
+  - scipy>=1.13
+  - pillow>=10.3
+  - shapely>=2.0
+  - pyyaml>=6.0
+  - pip:
+      - --extra-index-url https://download.pytorch.org/whl/cu126
+      # Core Web & API Framework
+      - fastapi>=0.115.0
+      - uvicorn[standard]>=0.30.0
+      - starlette>=0.38.0
+      - sqlalchemy>=2.0.0
+      - pydantic>=2.7.0
+      - pydantic-settings>=2.3.0
+      - python-multipart>=0.0.9
+      - python-dotenv>=1.0.0
+      - httpx>=0.27.0
+      - watchfiles>=1.0.0
+      - websockets>=13.0
+      # Image Processing & DJI Drone Metadata
+      - defusedxml>=0.7.1
+      - opencv-python-headless>=4.9.0
+      - affine>=2.4.0
+      # Geospatial & Point Cloud Processing
+      - rasterio>=1.3.0
+      - laspy[lazrs]>=2.5.0
+      - plyfile>=1.0.0
+      # Deep Learning & GPU Photogrammetry Stack
+      - torch>=2.4.0
+      - torchvision>=0.19.0
+      - gsplat>=1.5.0
+      - pycolmap>=3.11.0
+      - triton>=3.0.0
+      # Object Detection & Crop-Row AI
+      - ultralytics>=8.3.0
+      # Development & Testing
+      - pytest>=8.0.0
+      - pytest-asyncio>=0.23.0
+
