@@ -16,15 +16,20 @@ Write-Host "  AgroTwin - Windows Setup"    -ForegroundColor Cyan
 Write-Host "=============================" -ForegroundColor Cyan
 Write-Host ""
 
-# Python
+# Python — try "python" and "py" before "python3": on Windows, "python3.exe"
+# is often a Microsoft Store alias that opens the Store instead of running Python.
 $py = $null
-foreach ($cmd in "python3", "python", "py") {
+foreach ($cmd in "python", "py", "python3") {
   $found = Get-Command $cmd -ErrorAction SilentlyContinue
   if ($found) {
-    $ver = & $found.Source --version 2>&1
-    if ($ver -match "(\d+)\.(\d+)") {
-      $major = [int]$Matches[1]; $minor = [int]$Matches[2]
-      if ($major -eq 3 -and $minor -ge 11) { $py = $found.Source; break }
+    try {
+      $ver = & $found.Source --version 2>&1
+      if ($ver -match "(\d+)\.(\d+)") {
+        $major = [int]$Matches[1]; $minor = [int]$Matches[2]
+        if ($major -eq 3 -and $minor -ge 11) { $py = $found.Source; break }
+      }
+    } catch {
+      # Microsoft Store alias or broken symlink — skip
     }
   }
 }
