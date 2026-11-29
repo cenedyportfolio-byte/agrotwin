@@ -68,15 +68,25 @@ $env:TORCH_EXTENSIONS_DIR = "$root\.cache\torch_extensions"
 
 $python = "$root\backend\.venv-gpu\Scripts\python.exe"
 if (-not (Test-Path $python)) { $python = "$root\backend\.venv\Scripts\python.exe" }
-if (-not (Test-Path $python)) {
-  Write-Host "No backend virtualenv found. Create one first, e.g.:"
-  Write-Host "  uv venv backend\.venv-gpu --python 3.11"
-  Write-Host "  uv pip install --python backend\.venv-gpu\Scripts\python.exe -r backend\requirements.txt"
-  exit 1
-}
-if (-not (Test-Path "$root\frontend\node_modules")) {
-  Write-Host "frontend\node_modules missing - run: cd frontend; npm ci"
-  exit 1
+$needSetup = (-not (Test-Path $python)) -or (-not (Test-Path "$root\frontend\node_modules"))
+if ($needSetup) {
+  if (Test-Path "$root\setup.ps1") {
+    Write-Host "Dependencies not installed yet - running setup.ps1 first..." -ForegroundColor Yellow
+    & powershell -NoProfile -ExecutionPolicy Bypass -File "$root\setup.ps1" -NoStart
+    # re-resolve Python after setup
+    $python = "$root\backend\.venv-gpu\Scripts\python.exe"
+    if (-not (Test-Path $python)) { $python = "$root\backend\.venv\Scripts\python.exe" }
+  }
+  if (-not (Test-Path $python)) {
+    Write-Host "No backend virtualenv found. Run .\setup.ps1 first, or manually:" -ForegroundColor Red
+    Write-Host "  python -m venv backend\.venv"
+    Write-Host "  backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt"
+    exit 1
+  }
+  if (-not (Test-Path "$root\frontend\node_modules")) {
+    Write-Host "frontend\node_modules missing. Run .\setup.ps1 first, or: cd frontend; npm ci" -ForegroundColor Red
+    exit 1
+  }
 }
 
 # stored absolute paths -> this checkout (no-op when nothing moved)
