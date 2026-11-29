@@ -68,11 +68,19 @@ $env:TORCH_EXTENSIONS_DIR = "$root\.cache\torch_extensions"
 
 $python = "$root\backend\.venv-gpu\Scripts\python.exe"
 if (-not (Test-Path $python)) { $python = "$root\backend\.venv\Scripts\python.exe" }
-$needSetup = (-not (Test-Path $python)) -or (-not (Test-Path "$root\frontend\node_modules"))
+# setup.ps1 writes the stamp once pip has finished, so a .venv left half
+# installed by a failed setup is set up again rather than started
+$cpuVenvIncomplete = ($python -eq "$root\backend\.venv\Scripts\python.exe") -and
+  (-not (Test-Path "$root\backend\.venv\.setup-complete"))
+$needSetup = (-not (Test-Path $python)) -or $cpuVenvIncomplete -or (-not (Test-Path "$root\frontend\node_modules"))
 if ($needSetup) {
   if (Test-Path "$root\setup.ps1") {
     Write-Host "Dependencies not installed yet - running setup.ps1 first..." -ForegroundColor Yellow
     & powershell -NoProfile -ExecutionPolicy Bypass -File "$root\setup.ps1" -NoStart
+    if ($LASTEXITCODE -ne 0) {
+      Write-Host "Setup did not finish - fix the error above, then run npm start again." -ForegroundColor Red
+      exit 1
+    }
     # re-resolve Python after setup
     $python = "$root\backend\.venv-gpu\Scripts\python.exe"
     if (-not (Test-Path $python)) { $python = "$root\backend\.venv\Scripts\python.exe" }
