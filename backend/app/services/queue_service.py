@@ -230,11 +230,15 @@ def overview(db: Session) -> dict:
               .filter(models.ProcessingJob.status.in_(("COMPLETED", "FAILED")),
                       models.ProcessingJob.finished_at >= now - timedelta(days=RECENT_DAYS))
               .order_by(models.ProcessingJob.finished_at.desc()).limit(30).all())
+    from app.services import odm_service
+
+    detailed_on, detailed_why = odm_service.detailed_maps_status(wait=False)
     return {
         "jobs": rows,
         "recent": [_row(j, None, None) for j in recent],
         "settings": {
-            "detailed_enabled": settings.odm_enabled,
+            "detailed_enabled": detailed_on,
+            "detailed_status": detailed_why,
             "detailed_workers": workers("detailed"),
             "detailed_hours": hours_text(),
             "detailed_hours_setting": settings.odm_hours or None,

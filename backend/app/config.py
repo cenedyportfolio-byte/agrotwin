@@ -89,8 +89,11 @@ class Settings(BaseSettings):
 
     # Detailed map (app/services/odm_service.py): after the quick map, OpenDroneMap
     # runs in Docker on the RGB photos and its results replace the quick ones.
-    # Off by default (a laptop may lack Docker or the hours); on for the server.
-    odm_enabled: bool = False
+    # None (AGROTWIN_ODM_ENABLED not set): automatic - on where Docker can hand
+    # the NVIDIA GPU to a container, off elsewhere (no Docker, or the CPU only:
+    # hours per flight). true / false decides instead
+    # (odm_service.detailed_maps_status).
+    odm_enabled: bool | None = None
     # On a machine with an NVIDIA GPU: the GPU image with docker --gpus all (needs
     # the NVIDIA Container Toolkit on Linux, Docker Desktop's WSL 2 engine on
     # Windows); AGROTWIN_ODM_IMAGE / AGROTWIN_ODM_GPUS override both.

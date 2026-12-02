@@ -40,3 +40,7 @@ def on_startup():
     interrupted = job_runner.recover_interrupted_jobs()
     if interrupted:
         logging.getLogger(__name__).warning("marked %d interrupted processing job(s) as failed", interrupted)
+    # detailed maps on or off (Docker + NVIDIA GPU), checked in the background
+    from app.services import odm_service
+
+    odm_service.detailed_maps_status(wait=False)

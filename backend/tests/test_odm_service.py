@@ -10,6 +10,8 @@ import io
 import os
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 _TMP = Path(tempfile.mkdtemp(prefix="agrotwin-odm-test-"))
@@ -159,6 +161,52 @@ def test_run_progress_and_failures(db):
         odm_service.subprocess.Popen, odm_service.shutil.which, odm_service._give_back = real_popen, real_which, real_give
 
 
+def test_automatic_switch(db):
+    """AGROTWIN_ODM_ENABLED not set: detailed maps follow the Docker + GPU check;
+    a "no" is checked again after a few minutes, a "yes" holds; the setting wins."""
+    saved, real = settings.odm_enabled, odm_service._docker_gpu
+    calls = []
+
+    def answer(on, why):
+        def check():
+            calls.append(on)
+            return on, why
+        return check
+
+    try:
+        settings.odm_enabled = None
+        odm_service._auto.update(on=False, why="checking", at=None)
+        odm_service._docker_gpu = answer(False, "Docker is installed but not running - start Docker Desktop")
+        assert odm_service.detailed_maps_status() == (False, "Docker is installed but not running - start Docker Desktop")
+        assert not odm_service.wants_detailed_map(_survey(db)) and len(calls) == 1  # not checked again at once
+        odm_service._docker_gpu = answer(True, "Docker can use the NVIDIA GeForce RTX 4090")
+        odm_service._auto["at"] -= odm_service.RECHECK_S + 1  # a few minutes later: Docker Desktop is up
+        assert odm_service.wants_detailed_map(_survey(db)) and len(calls) == 2
+        odm_service._auto["at"] -= 100 * odm_service.RECHECK_S  # a "yes" is not checked again
+        assert odm_service.detailed_maps_on() and len(calls) == 2
+        settings.odm_enabled = False  # AGROTWIN_ODM_ENABLED decides when it is set
+        assert odm_service.detailed_maps_status() == (False, odm_service.SET_BY_ENV) and len(calls) == 2
+        # a request never waits for the check: the last answer stands, the check runs behind
+        settings.odm_enabled = None
+        odm_service._auto.update(on=False, why="checking", at=None)
+        docker_answers = threading.Event()
+
+        def slow_check():
+            docker_answers.wait(10)  # Docker taking its time
+            return True, "Docker can use the GPU"
+
+        odm_service._docker_gpu = slow_check
+        assert odm_service.detailed_maps_status(wait=False) == (False, "checking")
+        docker_answers.set()
+        for _ in range(250):
+            if odm_service._auto["on"]:
+                break
+            time.sleep(0.02)
+        assert odm_service.detailed_maps_status(wait=False) == (True, "Docker can use the GPU")
+    finally:
+        settings.odm_enabled, odm_service._docker_gpu = saved, real
+
+
 def test_quick_map_queues_detailed(db):
     settings.odm_enabled = True
     survey = _survey(db)
@@ -210,6 +258,7 @@ def main():
     try:
         test_photos_args_and_project(db)
         test_wants_detailed_map(db)
+        test_automatic_switch(db)
         test_run_progress_and_failures(db)
         test_quick_map_queues_detailed(db)
     finally:

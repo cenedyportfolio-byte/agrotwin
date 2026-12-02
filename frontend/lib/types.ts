@@ -465,6 +465,8 @@ export interface QueueOverview {
   recent: QueueJob[];
   settings: {
     detailed_enabled: boolean;
+    /** Why on or off, e.g. "Docker is not installed" (automatic when AGROTWIN_ODM_ENABLED is not set). */
+    detailed_status?: string | null;
     detailed_workers: number;
     detailed_hours: string | null;
     detailed_hours_setting: string | null;

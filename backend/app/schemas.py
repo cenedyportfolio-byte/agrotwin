@@ -324,6 +324,7 @@ class QueueJobOut(BaseModel):
 
 class QueueSettingsOut(BaseModel):
     detailed_enabled: bool
+    detailed_status: str | None = None  # why on or off: "Docker is not installed", ...
     detailed_workers: int
     detailed_hours: str | None = None  # "8 pm–6 am"; None: any time
     detailed_hours_setting: str | None = None  # AGROTWIN_ODM_HOURS as written

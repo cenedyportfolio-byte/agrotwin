@@ -83,7 +83,13 @@ export default function QueuePage() {
                     )}
                   </p>
                 ) : (
-                  <p>Switched off — only quick maps are made.</p>
+                  <p>
+                    Switched off — only quick maps are made.
+                    {s.detailed_status && <span className="text-muted-foreground"> ({s.detailed_status})</span>}
+                  </p>
+                )}
+                {s.detailed_enabled && s.detailed_status && s.detailed_status !== "set by AGROTWIN_ODM_ENABLED" && (
+                  <p className="text-xs text-muted-foreground">Switched on by itself: {s.detailed_status}.</p>
                 )}
                 {s.detailed_hours_setting && !s.detailed_hours && (
                   <p className="text-attention">
@@ -91,8 +97,9 @@ export default function QueuePage() {
                   </p>
                 )}
                 <p className="text-xs text-muted-foreground">
-                  Set on the server: AGROTWIN_ODM_ENABLED, AGROTWIN_ODM_WORKERS (how many at once) and AGROTWIN_ODM_HOURS
-                  (e.g. 20-6 for 8 pm–6 am), then restart the API.
+                  They switch on by themselves when Docker can use the NVIDIA GPU. Set on the server:
+                  AGROTWIN_ODM_ENABLED (true or false, to decide yourself), AGROTWIN_ODM_WORKERS (how many at once) and
+                  AGROTWIN_ODM_HOURS (e.g. 20-6 for 8 pm–6 am), then restart the API.
                 </p>
               </section>
             )}

@@ -25,6 +25,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -32,7 +33,7 @@ from pathlib import Path
 from sqlalchemy.orm import Session
 
 from app import models
-from app.config import AGROTWIN_ROOT, settings
+from app.config import AGROTWIN_ROOT, NVIDIA_GPU, settings
 
 log = logging.getLogger(__name__)
 
@@ -79,7 +80,87 @@ def photos(survey: models.Survey) -> list[models.SurveyImage]:
 
 
 def wants_detailed_map(survey: models.Survey) -> bool:
-    return settings.odm_enabled and not has_detailed_map(survey) and len(photos(survey)) >= settings.odm_min_photos
+    return detailed_maps_on() and not has_detailed_map(survey) and len(photos(survey)) >= settings.odm_min_photos
+
+
+# -- On or off -----------------------------------------------------------------
+# AGROTWIN_ODM_ENABLED decides when it is set. Otherwise detailed maps switch
+# on by themselves where they run on the GPU: an NVIDIA GPU here, and a running
+# Docker that hands it to a container started the way docker_command starts
+# ODM. A "no" is checked again every few minutes (Docker Desktop may still be
+# starting after a reboot); a "yes" holds until the API restarts.
+
+RECHECK_S = 300
+GPU_PROBE_IMAGE = "ubuntu:22.04"  # small; used while the ODM image is not downloaded yet
+SET_BY_ENV = "set by AGROTWIN_ODM_ENABLED"
+_auto: dict = {"on": False, "why": "checking for Docker and the GPU", "at": None}
+_auto_lock = threading.Lock()
+
+
+def detailed_maps_on(wait: bool = True) -> bool:
+    return detailed_maps_status(wait)[0]
+
+
+def detailed_maps_status(wait: bool = True) -> tuple[bool, str]:
+    """(on, why). wait=False never blocks (request threads, startup): a check
+    that is due runs in the background and the last answer stands meanwhile."""
+    if settings.odm_enabled is not None:
+        return settings.odm_enabled, SET_BY_ENV
+    if _check_due():
+        if wait:
+            _check()
+        elif not _auto_lock.locked():
+            threading.Thread(target=_check, name="agrotwin-odm-check", daemon=True).start()
+    return _auto["on"], _auto["why"]
+
+
+def _check_due() -> bool:
+    at = _auto["at"]
+    return at is None or (not _auto["on"] and time.monotonic() - at > RECHECK_S)
+
+
+def _check() -> None:
+    with _auto_lock:
+        if not _check_due():
+            return  # another thread has just checked
+        on, why = _docker_gpu()
+        if why != _auto["why"]:
+            (log.info if on else log.warning)("detailed maps %s: %s", "on" if on else "off", why)
+        _auto.update(on=on, why=why, at=time.monotonic())
+
+
+def _docker_gpu() -> tuple[bool, str]:
+    """Whether a container started with --gpus all sees the NVIDIA GPU."""
+    if not NVIDIA_GPU:
+        return False, "no NVIDIA GPU on this machine"
+    docker = shutil.which("docker")
+    if docker is None:
+        return False, "Docker is not installed"
+    try:
+        if subprocess.run([docker, "info", "--format", "{{.ServerVersion}}"], capture_output=True,
+                          timeout=30).returncode != 0:
+            return False, "Docker is installed but not running - start Docker Desktop"
+        # the ODM image when it is here already (nothing to download), else a small one
+        have_odm = subprocess.run([docker, "image", "inspect", settings.odm_image], capture_output=True,
+                                  timeout=30).returncode == 0
+        probe = subprocess.run([docker, "run", "--rm", "--gpus", "all", "--entrypoint", "nvidia-smi",
+                                settings.odm_image if have_odm else GPU_PROBE_IMAGE, "-L"],
+                               capture_output=True, text=True, timeout=600)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, f"Docker did not answer ({type(exc).__name__})"
+    name = re.search(r"GPU \d+: (.+?) \(UUID", probe.stdout or "")
+    if probe.returncode != 0 or name is None:
+        # Docker's own words name the cause, e.g. "could not select device driver"
+        # (no NVIDIA Container Toolkit) or "driver/library version mismatch"
+        # (a driver update the running kernel module has not caught up with)
+        err = probe.stderr or ""
+        # Docker nests causes: the root one is on the last error line, at its end
+        said = next((ln.strip() for ln in reversed(err.splitlines()) if "error" in ln.lower()), "")
+        said = re.sub(r"(: unknown)+\.?$", "", said)[-160:]
+        hint = ("the NVIDIA driver's parts do not match - reinstall the driver and restart" if "mismatch" in err
+                else "install the NVIDIA Container Toolkit (on Windows: Docker Desktop with the WSL 2 engine)")
+        return False, f"Docker cannot reach the NVIDIA GPU - {hint}" + (f" [...{said}]" if said else "")
+    return True, f"Docker can use the {name.group(1)}"
 
 
 def odm_args(images: list[models.SurveyImage], gcp: bool = False) -> list[str]:

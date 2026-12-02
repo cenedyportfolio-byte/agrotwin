@@ -220,8 +220,9 @@ def make_detailed_map(survey_id: str, db: Session = Depends(get_db)):
     from app.config import settings
     from app.services import odm_service
 
-    if not settings.odm_enabled:
-        raise HTTPException(409, "Detailed maps are not switched on on this server")
+    on, why = odm_service.detailed_maps_status(wait=False)
+    if not on:
+        raise HTTPException(409, f"Detailed maps are not switched on on this server ({why})")
     survey = _get_survey(db, survey_id)
     if len(odm_service.photos(survey)) < settings.odm_min_photos:
         raise HTTPException(422, f"A detailed map needs at least {settings.odm_min_photos} photos with a GPS position")

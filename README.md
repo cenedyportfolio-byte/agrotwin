@@ -54,8 +54,11 @@ offline assistant, nightly backups): follow [deploy/README.md](deploy/README.md)
 
 Every upload first gets a **quick map** (minutes): each photo placed by its
 GPS position, good enough to read the crop's health, but up to a few metres
-off. With `AGROTWIN_ODM_ENABLED=true` the server then makes the **detailed
-map** by itself: OpenDroneMap rebuilds the field in 3D from all the photos
+off. Where Docker can hand the NVIDIA GPU to a container (checked when the API
+starts, and every few minutes while it cannot; the reason shows on the
+**Queue** page), or with `AGROTWIN_ODM_ENABLED=true`, the server then makes the
+**detailed map** by itself (`AGROTWIN_ODM_ENABLED=false` keeps it off):
+OpenDroneMap rebuilds the field in 3D from all the photos
 in Docker (hours on CPU, less with `opendronemap/odm:gpu`), and its
 orthophoto, elevation model, 3D model, the crop-health bands aligned on its
 cameras, any ground targets and a fresh crop-health check replace the quick

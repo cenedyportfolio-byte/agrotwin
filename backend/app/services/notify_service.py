@@ -42,7 +42,9 @@ def map_ready(survey: models.Survey, detailed: bool) -> None:
         subject = f"Your map of {survey.field.name} is ready"
         text = (f"Hi {name},\n\nThe map of {survey.field.name} from your flight “{survey.name}” is ready, "
                 f"with the spots worth checking.\n\n{link}\n")
-        if settings.odm_enabled:
+        from app.services import odm_service
+
+        if odm_service.detailed_maps_on(wait=False):
             text += "\nA more detailed map is being made now; we will e-mail you when it is ready (usually a few hours).\n"
     try:
         _send(owner.email, subject, text + "\n— AgroTwin\n")
