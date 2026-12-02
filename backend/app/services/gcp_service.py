@@ -40,7 +40,7 @@ import numpy as np
 from sqlalchemy.orm import Session
 
 from app import models
-from app.services import gpu
+from app.services import gpu, progress
 from app.services.camera_model import sample_image
 
 log = logging.getLogger(__name__)
@@ -221,13 +221,14 @@ def _find_markers(torch, src) -> list[dict]:
     res = abs(src.res[0])
     step = MARKER_TILE_PX - MARKER_TILE_OVERLAP_PX
     found = []
-    for r0 in range(0, src.height, step):
-        for c0 in range(0, src.width, step):
-            win = Window(c0, r0, min(MARKER_TILE_PX, src.width - c0), min(MARKER_TILE_PX, src.height - r0))
-            rgb = src.read([1, 2, 3], window=win)
-            if not rgb.any():
-                continue
-            found += [{**f, "u": f["u"] + c0, "v": f["v"] + r0} for f in find_targets(torch, rgb, res, MARKER)]
+    corners = [(r0, c0) for r0 in range(0, src.height, step) for c0 in range(0, src.width, step)]
+    for n, (r0, c0) in enumerate(corners, 1):
+        progress.report(n, len(corners), "map areas searched")
+        win = Window(c0, r0, min(MARKER_TILE_PX, src.width - c0), min(MARKER_TILE_PX, src.height - r0))
+        rgb = src.read([1, 2, 3], window=win)
+        if not rgb.any():
+            continue
+        found += [{**f, "u": f["u"] + c0, "v": f["v"] + r0} for f in find_targets(torch, rgb, res, MARKER)]
     out = []
     for f in _nms(found, res, MARKER.nms_m):
         x, y = src.transform * (f["u"] + 0.5, f["v"] + 0.5)
@@ -275,9 +276,12 @@ def detect_in_orthophoto(path) -> list[dict]:
                 continue
             out.append({"x": wx0 + (float(row[0]) + 0.5) * native, "y": wy1 - (float(row[1]) + 0.5) * native,
                         "score": float(row[2]), "size_m": 2 * f["half_side_m"], "crs": src.crs})
+        progress.at(0.25)  # the coarse scan for the big GCP boards; the small markers are the rest
         if native <= MARKER_MAX_GSD_M:
             gcps = list(out)
-            out += [m for m in _find_markers(torch, src)
+            with progress.part(0.25, 1.0):
+                markers = _find_markers(torch, src)
+            out += [m for m in markers
                     if all(math.hypot(m["x"] - g["x"], m["y"] - g["y"]) > GCP_CLEARANCE_M for g in gcps)]
         else:
             log.info("gcp: %s is %.1f cm/px, too coarse to find the small markers", path, native * 100)

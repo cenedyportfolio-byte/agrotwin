@@ -298,6 +298,9 @@ class ProcessingJobOut(BaseModel):
     started_at: datetime | None = None
     finished_at: datetime | None = None
     queue: JobQueuePlace | None = None  # only while it waits
+    # {"percent": 0-100 of all the job's work, "step_fraction": 0-1 of the step
+    # under way, "detail": "Placing the photos on the map - 340 of 850 photos"}
+    progress: dict[str, Any] | None = None
 
 
 class QueueJobOut(BaseModel):

@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from app import models
 from app.config import settings
+from app.services import progress
 
 STEPS = [
     "images_uploaded",
@@ -45,6 +46,26 @@ STEP_LABELS = {
     "odm_bands": "Lining up the crop-health camera",
     "detailed_analysis": "Checking crop health on the detailed map",
     "detailed_ready": "Detailed map ready",
+}
+
+# Rough share of a job's time each step takes, for the progress bar's
+# percentage (a step not listed counts 1). An 850-photo quick map on an RTX
+# 3050: 9 min 17 s building the map, 2 min checking the crop. 3D
+# reconstruction is most of a detailed map.
+STEP_WEIGHTS = {
+    "images_uploaded": 0,
+    "metadata_extracted": 0,
+    "processing_field": 1,
+    "generating_orthomosaic": 81,
+    "ai_analysis": 18,
+    "digital_twin_ready": 0,
+    "gcp_align": 40,
+    "odm_prepare": 2,
+    "odm_reconstruction": 85,
+    "odm_import": 6,
+    "odm_bands": 4,
+    "detailed_analysis": 3,
+    "detailed_ready": 0,
 }
 
 
@@ -141,22 +162,56 @@ def start(db: Session, job: models.ProcessingJob) -> None:
     step = job.current_step
     job.status = STEP_STATUS.get(step, "PROCESSING") if step and step != "images_uploaded" else "PROCESSING"
     job.started_at = utcnow()
+    steps = json.loads(job.steps_json or "[]")
+    for s in steps:
+        if s["key"] == step:
+            s["started_at"] = job.started_at.isoformat(timespec="seconds")
+    job.steps_json = json.dumps(steps)
     db.commit()
 
 
 def mark_step_complete(db: Session, job: models.ProcessingJob, step_key: str) -> None:
+    now = utcnow().isoformat(timespec="seconds")  # UTC, like every time the API sends
     steps = json.loads(job.steps_json or "[]")
     for step in steps:
         if step["key"] == step_key:
             step["status"] = "complete"
+            step["done_at"] = now
 
     next_step = next((s["key"] for s in steps if s["status"] == "pending"), None)
+    for step in steps:
+        if step["key"] == next_step:
+            step["started_at"] = now
     job.current_step = next_step
     job.status = "COMPLETED" if next_step is None else STEP_STATUS.get(next_step, "PROCESSING")
     job.steps_json = json.dumps(steps)
     if next_step is None:
         job.finished_at = utcnow()
     db.flush()
+    progress.step_started(job.id, next_step)
+
+
+def job_progress(job: models.ProcessingJob) -> dict | None:
+    """How far the job is: `percent` of all its work (steps weighted by
+    STEP_WEIGHTS, the step under way by how far it has got), and that step's
+    own `step_fraction` and `detail` ("Placing the photos - 340 of 850
+    photos") while the worker reports them."""
+    steps = json.loads(job.steps_json or "[]")
+    weights = [STEP_WEIGHTS.get(s["key"], 1) for s in steps]
+    total = sum(weights)
+    if not total:
+        return None
+    if job.status == "COMPLETED":
+        return {"percent": 100.0, "step_fraction": None, "detail": None}
+    done = sum(w for s, w in zip(steps, weights) if s["status"] == "complete")
+    live = progress.snapshot(job.id, job.current_step)
+    current = next((w for s, w in zip(steps, weights) if s["key"] == job.current_step and s["status"] == "pending"), 0)
+    fraction = live["fraction"] if live else 0.0
+    return {
+        "percent": round(min(99.9, 100.0 * (done + current * fraction) / total), 1),
+        "step_fraction": round(fraction, 3) if live else None,
+        "detail": live["detail"] if live else None,
+    }
 
 
 def mark_failed(db: Session, job: models.ProcessingJob, error: str, detail: str | None = None) -> None:
@@ -186,6 +241,7 @@ def job_to_dict(job: models.ProcessingJob) -> dict:
         "queued_at": job.queued_at,
         "started_at": job.started_at,
         "finished_at": job.finished_at,
+        "progress": job_progress(job),
     }
 
 
@@ -203,13 +259,18 @@ def _build_mosaics_and_tiles(db: Session, survey: models.Survey) -> list[models.
     from app.services.mosaic_service import build_quick_mosaics
     from app.services.tile_service import build_survey_tiles
 
-    assets = build_quick_mosaics(db, survey)
+    # shares of the step, from an 850-photo flight on an RTX 3050: mosaics
+    # 4 min 7 s, tiles 2 min 50 s, ground-target search 2 min 20 s
+    with progress.part(0.0, 0.44):
+        assets = build_quick_mosaics(db, survey)
     db.commit()
     if assets:
         # the pyramid keeps deep zoom sharp; the viewer falls back to a flat preview without it
-        build_survey_tiles(db, survey, layers=tuple(sorted({a.asset_type for a in assets})))
+        with progress.part(0.44, 0.75, "Drawing the map for the viewer"):
+            build_survey_tiles(db, survey, layers=tuple(sorted({a.asset_type for a in assets})))
         db.commit()
-    build_photogrammetry_products(db, survey)
+    with progress.part(0.75, 1.0):
+        build_photogrammetry_products(db, survey)
     return assets
 
 
@@ -218,21 +279,29 @@ def build_photogrammetry_products(db: Session, survey: models.Survey) -> None:
     solution (GPU), their tiles, the GCP targets the field boundary is drawn
     around, and the map lined up with the farmer's surveyed points (if any).
     Without one, nothing — the quick mosaics stay the products."""
-    from app.services import band_ortho_service, gcp_correction_service, gcp_service
+    from app.services import band_ortho_service, gcp_correction_service, gcp_service, odm_service
     from app.services.survey_service import update_field_boundary_from_images
     from app.services.tile_service import build_survey_tiles
+
+    # progress shares: with an ODM run the band maps come first; without one
+    # the target search is nearly all of this
+    split = (0.45, 0.6, 0.9) if odm_service.has_detailed_map(survey) else (0.0, 0.0, 0.95)
 
     # the band maps are built on ODM's cameras: start from the map as ODM made it
     stale = gcp_correction_service.restore(db, survey)
     db.commit()
     db.refresh(survey)
-    created = band_ortho_service.build_band_orthos(db, survey)
+    with progress.part(0.0, split[0], "Making the crop-health maps on the detailed map"):
+        created = band_ortho_service.build_band_orthos(db, survey)
     if created:
         db.commit()
         db.refresh(survey)
-        build_survey_tiles(db, survey, layers=band_ortho_service.TILE_LAYERS)
+        with progress.part(split[0], split[1], "Drawing the crop-health maps for the viewer"):
+            build_survey_tiles(db, survey, layers=band_ortho_service.TILE_LAYERS)
         db.commit()
-    if gcp_service.detect_and_store(db, survey):
+    with progress.part(split[1], split[2], "Looking for ground targets"):
+        found = gcp_service.detect_and_store(db, survey)
+    if found:
         db.flush()
         db.refresh(survey)
         update_field_boundary_from_images(db, survey.field, survey.images, survey.gcps)
@@ -240,7 +309,8 @@ def build_photogrammetry_products(db: Session, survey: models.Survey) -> None:
         band_ortho_service.update_qa_gcps(survey)
     db.commit()
     db.refresh(survey)
-    gcp_correction_service.align(db, survey, stale - (set(band_ortho_service.TILE_LAYERS) if created else set()))
+    with progress.part(split[2], 1.0, "Lining the map up"):
+        gcp_correction_service.align(db, survey, stale - (set(band_ortho_service.TILE_LAYERS) if created else set()))
     db.commit()
 
 
@@ -313,11 +383,16 @@ def run_detailed_pipeline(db: Session, job: models.ProcessingJob) -> None:
     _complete(db, job, "odm_prepare")
 
     args = odm_service.odm_args(chosen, gcp=(project / "gcp_list.txt").exists())
-    odm_service.run(survey, project, args,
-                    lambda i, n, words: set_step_note(db, job, "odm_reconstruction", f"{words} (stage {i} of {n})"))
+
+    def on_stage(i: int, n: int, words: str) -> None:
+        set_step_note(db, job, "odm_reconstruction", f"{words} (stage {i} of {n})")
+        progress.at((i - 1) / n, f"{words[:1].upper()}{words[1:]} (stage {i} of {n})")
+
+    odm_service.run(survey, project, args, on_stage)
     _complete(db, job, "odm_reconstruction")
 
     odm_service.import_run(db, survey, project, mesh=settings.odm_build_3d)
+    odm_service.drop_photo_copies(project)
     _complete(db, job, "odm_import")
 
     db.refresh(survey)

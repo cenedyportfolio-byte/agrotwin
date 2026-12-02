@@ -24,6 +24,7 @@ import logging
 import os
 import re
 import shutil
+import struct
 import subprocess
 import threading
 import time
@@ -34,6 +35,7 @@ from sqlalchemy.orm import Session
 
 from app import models
 from app.config import AGROTWIN_ROOT, NVIDIA_GPU, settings
+from app.services import progress
 
 log = logging.getLogger(__name__)
 
@@ -123,13 +125,13 @@ def _check() -> None:
     with _auto_lock:
         if not _check_due():
             return  # another thread has just checked
-        on, why = _docker_gpu()
+        on, why = docker_gpu_check()
         if why != _auto["why"]:
             (log.info if on else log.warning)("detailed maps %s: %s", "on" if on else "off", why)
         _auto.update(on=on, why=why, at=time.monotonic())
 
 
-def _docker_gpu() -> tuple[bool, str]:
+def docker_gpu_check() -> tuple[bool, str]:
     """Whether a container started with --gpus all sees the NVIDIA GPU."""
     if not NVIDIA_GPU:
         return False, "no NVIDIA GPU on this machine"
@@ -169,6 +171,12 @@ def odm_args(images: list[models.SurveyImage], gcp: bool = False) -> list[str]:
     `gcp`: the project has the farmer's gcp_list.txt (targets marked in the photos)."""
     args = ["--dsm", "--dtm", "--orthophoto-resolution", "1", "--dem-resolution", "5",
             "--feature-quality", "high", "--pc-quality", "medium", "--skip-report", "--optimize-disk-space"]
+    if settings.odm_gpus:
+        # the GPU image finds features on the GPU (popsift, "SIFT_GPU") only for
+        # plain SIFT; ODM's default, DSP-SIFT, runs on the CPU - verified with
+        # ODM 3.6.2: 0 % GPU with the default, "Using GPU for extracting SIFT
+        # features" with this
+        args += ["--feature-type", "sift"]
     if not settings.odm_build_3d:
         args.append("--skip-3dmodel")
     # RTK-fixed positions are good to a few cm: tell ODM, or it treats them as metre-level GPS
@@ -192,8 +200,9 @@ def farmer_gcp_list(survey: models.Survey) -> Path | None:
 
 
 def prepare(survey: models.Survey) -> tuple[Path, list[models.SurveyImage]]:
-    """The project folder with the photos in images/ (hard links when the
-    survey's files are on the same disk, copies otherwise)."""
+    """The project folder with copies of the photos in images/, their EXIF
+    MakerNote hidden from ODM (copy_for_odm); the survey's own photos are
+    never changed."""
     project = project_dir(survey.id)
     images_dir = project / "images"
     images_dir.mkdir(parents=True, exist_ok=True)
@@ -207,16 +216,113 @@ def prepare(survey: models.Survey) -> tuple[Path, list[models.SurveyImage]]:
         shutil.copy2(gcp_list, project / "gcp_list.txt")
     else:
         (project / "gcp_list.txt").unlink(missing_ok=True)
-    for img in chosen:
+    made = 0
+    for n, img in enumerate(chosen, 1):
         dst = images_dir / img.filename
-        if dst.exists() and dst.stat().st_size == img.path.stat().st_size:
-            continue
-        dst.unlink(missing_ok=True)
-        try:
-            os.link(img.path, dst)
-        except OSError:
-            shutil.copy2(img.path, dst)
+        if not odm_copy_is_current(img.path, dst):
+            copy_for_odm(img.path, dst)
+            made += 1
+        progress.report(n, len(chosen), "photos")
+    log.info("odm: %d photo copies made, %d already there", made, len(chosen) - made)
     return project, chosen
+
+
+def drop_photo_copies(project: Path) -> None:
+    """After a successful import nothing reads ODM's photo copies again (a new
+    run makes them afresh): free the disk."""
+    shutil.rmtree(project / "images", ignore_errors=True)
+
+
+# -- ODM's photo copies --------------------------------------------------------
+# ODM reads every photo's EXIF with exifread and has it decode the camera
+# maker's private block, the MakerNote, as well. The exifread in ODM 3.6.2
+# fails on DJI's (IndexError on a MakerNote field that has no values), and one
+# unreadable photo stops the whole run at "reading the photos". ODM needs
+# nothing from that block - DJI's own values (gimbal angles, heights, lens
+# calibration) are in the photo's XMP - so ODM gets copies whose MakerNote
+# entry is relabelled as an unknown tag: two bytes change, every offset and
+# all the image data stay as they are, and EXIF readers skip the entry. Any
+# future MakerNote quirk of any camera is kept out of ODM the same way.
+
+MAKER_NOTE_TAG = 0x927C
+EXIF_IFD_TAG = 0x8769
+_HEAD_BYTES = 1 << 20  # the EXIF block sits at the start of a JPEG (an APP1 segment is at most 64 KB)
+
+
+def maker_note_entry(head: bytes) -> tuple[int, str, int] | None:
+    """Where the MakerNote entry's tag number sits in a JPEG that starts with
+    `head`: (byte position, byte order for struct, an unused tag number that
+    keeps the Exif IFD sorted), or None when there is no MakerNote to hide."""
+    if head[:2] != b"\xff\xd8":
+        return None
+    pos = 2
+    while pos + 4 <= len(head):
+        if head[pos] != 0xFF:
+            return None
+        marker = head[pos + 1]
+        if marker == 0xFF:  # fill byte
+            pos += 1
+            continue
+        if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:  # markers without a length
+            pos += 2
+            continue
+        if marker == 0xDA:  # the image data starts: no EXIF before it
+            return None
+        seg = pos + 4
+        if marker == 0xE1 and head[seg:seg + 6] == b"Exif\x00\x00":
+            return _maker_note_in_tiff(head, seg + 6)
+        pos += 2 + int.from_bytes(head[pos + 2:pos + 4], "big")
+    return None
+
+
+def _maker_note_in_tiff(head: bytes, t: int) -> tuple[int, str, int] | None:
+    order = {b"II": "<", b"MM": ">"}.get(head[t:t + 2])
+    if order is None:
+        return None
+    try:
+        u16 = lambda off: struct.unpack_from(order + "H", head, t + off)[0]  # noqa: E731
+        u32 = lambda off: struct.unpack_from(order + "I", head, t + off)[0]  # noqa: E731
+        if u16(2) != 42:
+            return None
+        ifd0 = u32(4)
+        exif_ifd = next((u32(ifd0 + 2 + 12 * i + 8) for i in range(u16(ifd0)) if u16(ifd0 + 2 + 12 * i) == EXIF_IFD_TAG), None)
+        if exif_ifd is None:
+            return None
+        tags = [u16(exif_ifd + 2 + 12 * i) for i in range(u16(exif_ifd))]
+    except struct.error:  # cut short or not a TIFF block after all
+        return None
+    if MAKER_NOTE_TAG not in tags:
+        return None
+    i = tags.index(MAKER_NOTE_TAG)
+    lower = tags[i - 1] if i else 0
+    upper = tags[i + 1] if i + 1 < len(tags) else 0x10000
+    free = [c for c in [*range(MAKER_NOTE_TAG + 1, upper), *range(MAKER_NOTE_TAG - 1, lower, -1)] if c not in tags]
+    if not free:
+        return None
+    return t + exif_ifd + 2 + 12 * i, order, free[0]
+
+
+def copy_for_odm(src: Path, dst: Path) -> None:
+    """dst = a copy of the photo src with its MakerNote hidden. Written next to
+    dst and moved into place, so a dst that is still a hard link to src (from
+    an older AgroTwin) is replaced, never written through."""
+    tmp = dst.with_name(dst.name + ".agrotwin-tmp")
+    shutil.copy2(src, tmp)
+    with tmp.open("r+b") as f:
+        found = maker_note_entry(f.read(_HEAD_BYTES))
+        if found:
+            pos, order, unused = found
+            f.seek(pos)
+            f.write(struct.pack(order + "H", unused))
+    os.replace(tmp, dst)
+
+
+def odm_copy_is_current(src: Path, dst: Path) -> bool:
+    """dst is already src's copy for ODM (same size, its own file, no MakerNote)."""
+    if not dst.exists() or dst.stat().st_size != src.stat().st_size or os.path.samefile(src, dst):
+        return False
+    with dst.open("rb") as f:
+        return maker_note_entry(f.read(_HEAD_BYTES)) is None
 
 
 def docker_command(survey_id: str, project: Path, args: list[str]) -> list[str]:

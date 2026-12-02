@@ -37,7 +37,7 @@ import numpy as np
 from PIL import Image
 
 from app.config import settings
-from app.services import gpu
+from app.services import gpu, progress
 from app.services import orthomosaic_service as ortho
 from app.services.asset_sources import source_rank
 
@@ -50,6 +50,8 @@ BLOCK_TILES = 8  # warp 8x8 tiles (2048 px) at a time
 PYRAMID_RAM_BYTES = 3_000_000_000  # deepest-level tiles kept in RAM (~11k); the rest are re-read from disk
 MAX_PENDING_TILES = 512  # tiles queued for encoding before the reader waits
 MIN_ZOOM = 14
+# a layer's name on the progress bar; other layers show their own name
+LAYER_NAMES = {"orthomosaic": "photo map", "ndvi": "NDVI", "ndre": "NDRE", "gndvi": "GNDVI", "dsm": "height map"}
 MAX_ZOOM_CAP = 24
 INDEX_LAYERS = {"ndvi", "ndre", "gndvi"}
 ELEVATION_LAYERS = {"dsm", "dtm"}
@@ -199,8 +201,13 @@ def build_xyz_tiles(src_path: Path, out_dir: Path, layer: str, max_zoom: int | N
         log.info("tiles %s: z%d..%d, %dx%d tiles at z%d (%.1f cm/px ground), gsd %.1f cm",
                  layer, zmin, zmax, x1 - x0 + 1, y1 - y0 + 1, zmax, res * math.cos(math.radians(lat_c)) * 100, gsd * 100)
 
+        # Outside the raster the warp writes 0, with alpha 0. Said explicitly:
+        # rasterio's default (INIT_DEST=NO_DATA) has no nodata to use once an
+        # alpha band is added, and GDAL 3.12 warns on every block that it falls
+        # back to 0 - "will become a failure in a future GDAL release". Same
+        # pixels either way.
         vrt_kwargs = dict(crs="EPSG:3857", transform=transform, width=grid_w, height=grid_h,
-                          resampling=Resampling.bilinear)
+                          resampling=Resampling.bilinear, init_dest_nodata=False, init_dest=0)
         if not has_alpha:
             vrt_kwargs["add_alpha"] = True
         # Encoding (WebP/PNG) is CPU-only and dominated the build when it ran
@@ -262,6 +269,7 @@ def build_xyz_tiles(src_path: Path, out_dir: Path, layer: str, max_zoom: int | N
                       for by in range(0, n_rows, BLOCK_TILES) for bx in range(0, n_cols, BLOCK_TILES)]
             try:
                 for i, ((by, bx, nty, ntx), rgba) in enumerate(gpu.prefetch(blocks, warp_block), 1):
+                    progress.at(0.85 * i / len(blocks))  # the deepest zoom is most of the work
                     if i % 16 == 0 or i == len(blocks):
                         log.info("tiles %s: z%d block %d/%d", layer, zmax, i, len(blocks))
                     if rgba is None:
@@ -285,6 +293,7 @@ def build_xyz_tiles(src_path: Path, out_dir: Path, layer: str, max_zoom: int | N
 
             # coarser levels, bottom-up; each is a quarter of the one below
             for z in range(zmax - 1, zmin - 1, -1):
+                progress.at(0.85 + 0.15 * (zmax - 1 - z) / max(1, zmax - zmin))
                 if any(v is None for v in level.values()):
                     while pending:  # spilled children must be on disk before they are read back
                         pending.popleft().result()
@@ -347,17 +356,29 @@ def build_survey_tiles(db, survey, layers: tuple[str, ...] = ("orthomosaic", "nd
                        max_zoom: int | None = None) -> list:
     """Tiles each of the survey's GeoTIFF rasters and registers an "xyz" asset
     next to the source raster asset (same asset_type, format="xyz")."""
+    import rasterio
+
     from app import models
 
-    created = []
+    todo = []
     for layer in layers:
         cands = [a for a in survey.assets if a.asset_type == layer and (a.format or "").lower() in ("tif", "tiff")
                  and a.path.exists()]
-        if not cands:
-            continue
-        src = min(cands, key=lambda a: source_rank(a.source))
+        if cands:
+            todo.append((layer, min(cands, key=lambda a: source_rank(a.source))))
+    # each layer's share of the progress bar: its pixels (the photo map is most of them)
+    sizes = []
+    for _, src in todo:
+        with rasterio.open(src.path) as r:
+            sizes.append(r.width * r.height)
+    total, before = sum(sizes) or 1, 0
+
+    created = []
+    for (layer, src), size in zip(todo, sizes):
         out_dir = public_tiles_dir(survey.id, layer)
-        meta = build_xyz_tiles(src.path, out_dir, layer, max_zoom=max_zoom)
+        with progress.part(before / total, (before + size) / total, f"Drawing the map for the viewer ({LAYER_NAMES.get(layer, layer.replace('_', ' '))})"):
+            meta = build_xyz_tiles(src.path, out_dir, layer, max_zoom=max_zoom)
+        before += size
         for old in [a for a in survey.assets if a.asset_type == layer and a.format == "xyz"]:
             db.delete(old)
         db.flush()

@@ -11,17 +11,24 @@
 #   ./setup.sh            install
 #   ./setup.sh --cpu-only CPU-only venv (backend/.venv) even on an NVIDIA
 #                         machine; run.sh then stops asking for the GPU setup
+#   ./setup.sh --skip-odm don't download the detailed-map program now (about
+#                         9 GB; the first detailed map downloads it instead)
+# Detailed maps (OpenDroneMap) run in Docker on the GPU: with Docker and the
+# NVIDIA Container Toolkit installed, setup checks Docker reaches the GPU and
+# downloads the ODM image once; AgroTwin then switches detailed maps on.
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT_DIR="$PWD"
 
 CPU_ONLY=0
+SKIP_ODM=0
 for arg in "$@"; do
   case "$arg" in
     --cpu-only) CPU_ONLY=1 ;;
+    --skip-odm) SKIP_ODM=1 ;;  # don't download the detailed-map program now (about 9 GB)
     *)
       echo "Unknown option: $arg" >&2
-      echo "Usage: ./setup.sh [--cpu-only]" >&2
+      echo "Usage: ./setup.sh [--cpu-only] [--skip-odm]" >&2
       exit 1
       ;;
   esac
@@ -372,5 +379,16 @@ fi
 
 echo "== database paths -> this location =="
 ( cd "$ROOT_DIR/backend" && "$BACKEND_PY" -m scripts.relocate_paths )
+
+# Detailed maps (OpenDroneMap in Docker, on the GPU): the same check the API
+# makes before it switches them on, and the ODM image downloaded once. A
+# missing Docker or NVIDIA Container Toolkit is not an error (quick maps run
+# without them): the script says what to install.
+if [ "$GPU_OK" -eq 1 ]; then
+  echo "== detailed maps: Docker and the GPU =="
+  ODM_FLAG=""
+  [ "$SKIP_ODM" -eq 1 ] && ODM_FLAG="--check"
+  ( cd "$ROOT_DIR/backend" && "$BACKEND_PY" -m scripts.odm_ready $ODM_FLAG ) || true
+fi
 
 echo "done ($BACKEND_PY). Start with ./run.sh (production) or ./run.sh dev"

@@ -210,3 +210,27 @@ detailed-map job. Rule: do the slow work first, then write and commit; or
 commit before the slow part (`SessionLocal` has autoflush off, so plain
 attribute changes do not take the lock). `tests/test_db_locks.py` takes the
 lock from a second connection inside each slow step and fails if it cannot.
+
+## Detailed maps: ODM on the GPU, and DJI MakerNotes (2026-12-02)
+
+Two things the first automatic detailed map (850-photo M3M flight, RTX 3050)
+showed:
+
+- **ODM's default feature detector runs on the CPU.** The `opendronemap/odm:gpu`
+  image extracts features on the GPU (popsift, `SIFT_GPU`) only for
+  `--feature-type sift`; the default, DSP-SIFT, ran at 0 % GPU on a 20-photo
+  test. `odm_service.odm_args` passes `--feature-type sift` whenever
+  `odm_gpus` is on; ODM then logs "Using GPU for extracting SIFT features".
+- **ODM 3.6.2 stopped at "reading the photos"** on one photo of 170
+  (`DJI_20260603143342_0150_D.JPG`): its exifread 3.5.1 decodes the camera's
+  MakerNote and fails with `IndexError` on a field with no values (the M3M's
+  MakerNote is a malformed 15-byte block). ODM needs nothing from it, so
+  `odm_service.prepare` gives ODM copies whose MakerNote entry is relabelled
+  as an unknown tag (`copy_for_odm`: two bytes, no re-encoding; the survey's
+  own photos are never changed). Verified with ODM's own exifread and its
+  dataset stage: 170 of 170 photos load. The copies are deleted once the run
+  is imported.
+
+`setup.ps1` / `setup.sh` run `python -m scripts.odm_ready`: the same Docker +
+GPU check the API makes before switching detailed maps on, then a one-time
+`docker pull` of the ODM image (~9 GB).

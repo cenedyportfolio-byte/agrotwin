@@ -53,7 +53,7 @@ from PIL import Image
 from sqlalchemy.orm import Session
 
 from app import models
-from app.services import gpu
+from app.services import gpu, progress
 from app.services import multispectral_service as ms
 from app.services import storage_service
 from app.services.metadata_service import dji_xmp_from_image
@@ -406,6 +406,7 @@ def _composite_gpu(comp: "_GpuCompositor", jobs, reduce: int, G, gt) -> tuple[np
         g = _with_dewarp(job[0], xmp, job[2] or img.shape[1], job[3] or img.shape[0])
         comp.add(img, g, scale, G, gt)
         used += 1
+        progress.report(used, len(jobs), "photos")
         if used % 100 == 0:
             log.info("rgb mosaic: %d/%d frames", used, len(jobs))
     return comp.result(), used
@@ -431,7 +432,8 @@ def _composite_gpu_bands(jobs, reduce: int, G, gt, H: int, W: int, band_rows: in
             canvas[r_off:r_off + hb] = part
             used.update(i for i, _ in near)
             continue
-        for (i, job), decoded in gpu.prefetch(near, lambda ij: _decode_rgb_frame(ij[1][1], ij[1][2], reduce)):
+        for k, ((i, job), decoded) in enumerate(gpu.prefetch(near, lambda ij: _decode_rgb_frame(ij[1][1], ij[1][2], reduce)), 1):
+            progress.at((r_off + hb * k / len(near)) / H)
             if isinstance(decoded, OSError):
                 if i not in failed:
                     log.warning("mosaic: skipping %s (%s)", job[4], decoded)
@@ -481,6 +483,7 @@ def _composite_cpu(jobs, reduce: int, G, gt, H: int, W: int) -> tuple[np.ndarray
             win = score > best[r0:r1, c0:c1]
             np.copyto(best[r0:r1, c0:c1], score, where=win)
             np.copyto(canvas[r0:r1, c0:c1], pix, where=win[..., None])
+        progress.report(used, len(jobs), "photos")
         if used % 100 == 0:
             log.info("rgb mosaic: %d/%d frames", used, len(jobs))
     return canvas, used
@@ -660,7 +663,8 @@ def build_index_mosaics(survey: models.Survey, out_dir: Path, epsg: int) -> dict
         frames.setdefault(r.frame_key or r.id, {})[r.band] = r
 
     used = 0
-    for key, g in geoms.items():
+    for n, (key, g) in enumerate(geoms.items()):
+        progress.report(n, len(geoms), "photos")
         bands = {b: r.path for b, r in frames[key].items()}
         if not {"NIR", "RED", "RED_EDGE", "GREEN"} <= bands.keys():
             continue
@@ -717,10 +721,13 @@ def build_quick_mosaics(db: Session, survey: models.Survey) -> list[models.Surve
 
     # build first, then swap the assets: deleting the old ones first would hold
     # the write lock (and leave the survey without a map) for the whole build
-    rgb = build_rgb_mosaic(survey, out_dir / "orthomosaic_quick.tif", epsg)
+    # progress shares: 55 s for the RGB map, 3 min 12 s for the index maps (850 photos)
+    with progress.part(0.0, 0.22, "Placing the photos on the map"):
+        rgb = build_rgb_mosaic(survey, out_dir / "orthomosaic_quick.tif", epsg)
     if rgb:
         log.info("rgb mosaic done: %s", rgb)
-    indices = build_index_mosaics(survey, out_dir, epsg)
+    with progress.part(0.22, 1.0, "Making the crop-health maps"):
+        indices = build_index_mosaics(survey, out_dir, epsg)
     for old in [a for a in survey.assets if a.source == "direct_georeferencing"]:
         db.delete(old)
     created = []

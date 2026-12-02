@@ -54,7 +54,7 @@ from shapely.ops import unary_union
 from sqlalchemy.orm import Session
 
 from app import models
-from app.services import gpu, multispectral_service
+from app.services import gpu, multispectral_service, progress
 from app.services.asset_sources import source_rank
 from app.services.vision_service import VEGETATION_THRESHOLD
 
@@ -212,6 +212,7 @@ def _measure_frames(frames: dict[str, list[models.SurveyImage]], remeasure: bool
         results = (res for _, res in analyze_images_vegetation([t[3]["RGB"] for t in todo]))
 
     for n, ((slot, rows, anchor, _), res) in enumerate(zip(todo, results), 1):
+        progress.report(n, len(todo), "photos")
         if n % 100 == 0:
             log.info("measured %d/%d frames", n, len(todo))
         if isinstance(res, Exception):
@@ -236,11 +237,14 @@ def _measure_frames(frames: dict[str, list[models.SurveyImage]], remeasure: bool
 def analyze_survey(
     db: Session, survey: models.Survey, field: models.Field, remeasure_frames: bool = False
 ) -> models.AnalysisResult | None:
-    samples, frame_method = _measure_frames(_group_frames(survey), remeasure_frames)
+    # progress shares are rough: frames already measured by an earlier run are skipped
+    with progress.part(0.0, 0.4, "Measuring the crop in each photo"):
+        samples, frame_method = _measure_frames(_group_frames(survey), remeasure_frames)
 
     raster = _analysis_raster(survey, multispectral=frame_method == "ndvi")
     if raster is not None:
-        result = analyze_from_raster(db, survey, field, *raster)
+        with progress.part(0.4, 1.0):
+            result = analyze_from_raster(db, survey, field, *raster)
         if result is not None:
             return result
 
@@ -364,6 +368,7 @@ def _raster_cells(path: Path, method: str):
         cells: list[tuple[int, int, float]] = []
         for r0 in range(0, rows, strip):
             nr = min(strip, rows - r0)
+            progress.at((r0 + nr) / rows)
             data = src.read(bands, window=Window(0, r0 * cell_px, cols * cell_px, nr * cell_px))
             if torch is not None:
                 valid, veg = _cover_torch(torch, data, src.nodata, method)
@@ -386,7 +391,8 @@ def analyze_from_raster(
 ) -> models.AnalysisResult | None:
     from rasterio.warp import transform as warp_transform
 
-    measured = _raster_cells(path, method)
+    with progress.part(0.0, 0.35, "Checking the crop across the map"):
+        measured = _raster_cells(path, method)
     if measured is None:
         return None
     cells, tf, crs, cell_px = measured
@@ -425,7 +431,8 @@ def analyze_from_raster(
             inside = [(f, ratio) for p, f, ratio in polys if cluster.intersects(p.centroid)]
             _add_zone(db, result, cluster.simplify(0.000005), inside, problem)
 
-    result.metrics_json = json.dumps(_extra_measurements(db, survey, field, result, path, method))
+    with progress.part(0.35, 1.0, "Measuring the crop rows and weeds"):
+        result.metrics_json = json.dumps(_extra_measurements(db, survey, field, result, path, method))
     db.flush()
     log.info(
         "%s: %d cells of %.0f m — %.1f%% healthy / %.1f%% attention / %.1f%% problem",

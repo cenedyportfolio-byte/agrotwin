@@ -393,6 +393,19 @@ export interface ProcessingStep {
   status: "pending" | "complete" | "failed";
   /** Progress within a long step ("matching the photos (stage 4 of 13)"). */
   note?: string;
+  /** When the step started and finished (UTC from the server; see serverTime). */
+  started_at?: string;
+  done_at?: string;
+}
+
+/** How far a running job is, for the progress bar. */
+export interface JobProgress {
+  /** 0–100 of all the job's work (steps weighted by how long they usually take). */
+  percent: number;
+  /** 0–1 of the step under way, while the worker reports it. */
+  step_fraction: number | null;
+  /** "Placing the photos on the map - 340 of 850 photos". */
+  detail: string | null;
 }
 
 export type JobStatus =
@@ -421,6 +434,7 @@ export interface ProcessingJob {
   finished_at?: string | null;
   /** Where it is in line, while it waits (GET /api/surveys/{id}/job only). */
   queue?: JobQueuePlace | null;
+  progress?: JobProgress | null;
 }
 
 /** Where a waiting job is in line (backend queue_service.position). */

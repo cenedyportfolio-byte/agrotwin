@@ -164,7 +164,7 @@ def test_run_progress_and_failures(db):
 def test_automatic_switch(db):
     """AGROTWIN_ODM_ENABLED not set: detailed maps follow the Docker + GPU check;
     a "no" is checked again after a few minutes, a "yes" holds; the setting wins."""
-    saved, real = settings.odm_enabled, odm_service._docker_gpu
+    saved, real = settings.odm_enabled, odm_service.docker_gpu_check
     calls = []
 
     def answer(on, why):
@@ -176,10 +176,10 @@ def test_automatic_switch(db):
     try:
         settings.odm_enabled = None
         odm_service._auto.update(on=False, why="checking", at=None)
-        odm_service._docker_gpu = answer(False, "Docker is installed but not running - start Docker Desktop")
+        odm_service.docker_gpu_check = answer(False, "Docker is installed but not running - start Docker Desktop")
         assert odm_service.detailed_maps_status() == (False, "Docker is installed but not running - start Docker Desktop")
         assert not odm_service.wants_detailed_map(_survey(db)) and len(calls) == 1  # not checked again at once
-        odm_service._docker_gpu = answer(True, "Docker can use the NVIDIA GeForce RTX 4090")
+        odm_service.docker_gpu_check = answer(True, "Docker can use the NVIDIA GeForce RTX 4090")
         odm_service._auto["at"] -= odm_service.RECHECK_S + 1  # a few minutes later: Docker Desktop is up
         assert odm_service.wants_detailed_map(_survey(db)) and len(calls) == 2
         odm_service._auto["at"] -= 100 * odm_service.RECHECK_S  # a "yes" is not checked again
@@ -195,7 +195,7 @@ def test_automatic_switch(db):
             docker_answers.wait(10)  # Docker taking its time
             return True, "Docker can use the GPU"
 
-        odm_service._docker_gpu = slow_check
+        odm_service.docker_gpu_check = slow_check
         assert odm_service.detailed_maps_status(wait=False) == (False, "checking")
         docker_answers.set()
         for _ in range(250):
@@ -204,7 +204,85 @@ def test_automatic_switch(db):
             time.sleep(0.02)
         assert odm_service.detailed_maps_status(wait=False) == (True, "Docker can use the GPU")
     finally:
-        settings.odm_enabled, odm_service._docker_gpu = saved, real
+        settings.odm_enabled, odm_service.docker_gpu_check = saved, real
+
+
+def _jpeg_with_maker_note(path: Path) -> None:
+    """A JPEG with EXIF like a DJI M3M photo: Make DJI, and in the Exif IFD a
+    15-byte MakerNote between ExifVersion and FlashpixVersion."""
+    import numpy as np
+    from PIL import Image
+
+    exif = Image.Exif()
+    exif[0x010F] = "DJI"
+    exif[0x0110] = "M3M"
+    ifd = exif.get_ifd(0x8769)
+    ifd[0x9000] = b"0230"
+    ifd[0x927C] = b"[ae_dbg_info:]"[:15].ljust(15, b"\0")
+    ifd[0xA000] = b"0100"
+    Image.fromarray(np.random.default_rng(0).integers(0, 255, (64, 96, 3), dtype=np.uint8)).save(path, exif=exif, quality=90)
+
+
+def test_photo_copies_hide_maker_note():
+    """ODM's copy of a photo: the MakerNote relabelled (ODM 3.6.2's exifread
+    fails on some DJI ones), nothing else changed; the original untouched,
+    even when the old copy was a hard link to it."""
+    import hashlib
+
+    import numpy as np
+    from PIL import Image
+
+    folder = _TMP / "makernote"
+    folder.mkdir()
+    src, dst = folder / "DJI_0150_D.JPG", folder / "copy.JPG"
+    _jpeg_with_maker_note(src)
+    before = hashlib.sha256(src.read_bytes()).hexdigest()
+    pos, order, unused = odm_service.maker_note_entry(src.read_bytes())
+    # Pillow writes big-endian EXIF ("MM"); DJI's photos are little-endian ("II")
+    assert order in ("<", ">") and 0x927C < unused < 0xA000
+
+    odm_service.copy_for_odm(src, dst)
+    a, b = src.read_bytes(), dst.read_bytes()
+    assert hashlib.sha256(a).hexdigest() == before  # the original photo is not touched
+    assert len(a) == len(b) and sum(x != y for x, y in zip(a, b)) <= 2  # only the tag number
+    assert odm_service.maker_note_entry(b) is None
+    with Image.open(dst) as copy, Image.open(src) as orig:
+        ifd = copy.getexif().get_ifd(0x8769)
+        assert 0x927C not in ifd and ifd[0x9000] == b"0230" and ifd[0xA000] == b"0100"
+        assert copy.getexif()[0x010F] == "DJI"
+        assert np.array_equal(np.asarray(copy), np.asarray(orig))  # same pixels, not re-encoded
+    assert odm_service.odm_copy_is_current(src, dst)
+
+    # an older AgroTwin hard-linked the photo into ODM's folder: replaced, never written through
+    linked = folder / "linked.JPG"
+    try:
+        os.link(src, linked)
+    except OSError:
+        return  # no hard links on this disk (exFAT): nothing to check
+    assert not odm_service.odm_copy_is_current(src, linked)
+    odm_service.copy_for_odm(src, linked)
+    assert hashlib.sha256(src.read_bytes()).hexdigest() == before
+    assert not os.path.samefile(src, linked) and odm_service.maker_note_entry(linked.read_bytes()) is None
+
+    # not a JPEG, or no MakerNote: copied as it is
+    plain = folder / "plain.JPG"
+    plain.write_bytes(b"not a jpeg")
+    odm_service.copy_for_odm(plain, folder / "plain-copy.JPG")
+    assert (folder / "plain-copy.JPG").read_bytes() == b"not a jpeg"
+
+
+def test_odm_runs_features_on_the_gpu():
+    """With the GPU image, ODM extracts features on the GPU only for plain SIFT
+    (its default DSP-SIFT runs on the CPU)."""
+    saved = settings.odm_gpus
+    try:
+        settings.odm_gpus = True
+        args = odm_service.odm_args([])
+        assert args[args.index("--feature-type") + 1] == "sift"
+        settings.odm_gpus = False
+        assert "--feature-type" not in odm_service.odm_args([])
+    finally:
+        settings.odm_gpus = saved
 
 
 def test_quick_map_queues_detailed(db):
@@ -259,6 +337,8 @@ def main():
         test_photos_args_and_project(db)
         test_wants_detailed_map(db)
         test_automatic_switch(db)
+        test_photo_copies_hide_maker_note()
+        test_odm_runs_features_on_the_gpu()
         test_run_progress_and_failures(db)
         test_quick_map_queues_detailed(db)
     finally:

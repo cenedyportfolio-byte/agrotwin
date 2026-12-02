@@ -8,11 +8,16 @@
 #   .\setup.ps1 -NoStart   install only, don't start the servers
 #   .\setup.ps1 -CpuOnly   CPU-only venv (.venv) even on an NVIDIA machine;
 #                          run.ps1 then stops asking for the GPU setup
+#   .\setup.ps1 -SkipOdm   don't download the detailed-map program now (about
+#                          9 GB; the first detailed map downloads it instead)
+# Detailed maps (OpenDroneMap) run in Docker on the GPU: with Docker Desktop
+# installed and running, setup checks it reaches the GPU and downloads the ODM
+# image once; AgroTwin then switches detailed maps on by itself.
 # After this, start with: npm start  (or .\run.ps1 dev)
 # Safe to run again: it only installs what is missing.
 # Keep this file ASCII-only: Windows PowerShell 5.1 reads a .ps1 without a BOM
 # in the ANSI code page, not UTF-8.
-param([switch]$NoStart, [switch]$CpuOnly)
+param([switch]$NoStart, [switch]$CpuOnly, [switch]$SkipOdm)
 
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
@@ -516,6 +521,21 @@ if (-not $countOk) {
 
 Pop-Location
 $ErrorActionPreference = "Stop"
+
+# -- Detailed maps: OpenDroneMap in Docker, on the GPU -------------------------
+
+# The same check the API makes before it switches detailed maps on; a missing
+# Docker is not an error (quick maps run without it), the script says what to
+# install. -SkipOdm: only check, the first detailed map downloads the image.
+if ($gpuInfo.Available) {
+  Write-Host "== Detailed maps: Docker and the GPU ==" -ForegroundColor Yellow
+  Push-Location "$root\backend"
+  $ErrorActionPreference = "Continue"
+  if ($SkipOdm) { & $backendPy -m scripts.odm_ready --check } else { & $backendPy -m scripts.odm_ready }
+  $ErrorActionPreference = "Stop"
+  Pop-Location
+  Write-Host ""
+}
 
 # -- Done ---------------------------------------------------------------------
 
