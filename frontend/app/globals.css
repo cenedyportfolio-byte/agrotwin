@@ -1,13 +1,16 @@
-@import "tailwindcss";
+/* Tailwind reads class names only from the app's own code. Its automatic
+   scan walks the whole frontend folder, public/ included: the map tiles of
+   every flight (hundreds of thousands of files), listed in the repo's root
+   .gitignore, which that scan does not read. A build on the exFAT drive spent
+   8 minutes listing tiles until the PostCSS worker crashed; `@source not
+   "../public"` still lists them before leaving them out. With the sources
+   named, Tailwind takes about 3 s. A new folder with class names goes here. */
+@import "tailwindcss" source(none);
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-
-/* public/ is static files only - the map tiles of every flight (hundreds of
-   thousands), Cesium, 3D models - and holds no class names. Tailwind skips
-   what this folder's .gitignore lists, but those are listed in the repo's
-   root .gitignore, so without this it walked them all: a build on the exFAT
-   drive spent 7+ minutes listing tiles until the PostCSS worker crashed. */
-@source not "../public";
+@source "../app";
+@source "../components";
+@source "../lib";
 
 /* Dark mode is driven by the data-theme attribute set by ThemeToggle / the
    no-flash init script in app/layout.tsx (system preference as the default). */
