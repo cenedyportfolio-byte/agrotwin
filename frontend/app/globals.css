@@ -2,6 +2,13 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 
+/* public/ is static files only - the map tiles of every flight (hundreds of
+   thousands), Cesium, 3D models - and holds no class names. Tailwind skips
+   what this folder's .gitignore lists, but those are listed in the repo's
+   root .gitignore, so without this it walked them all: a build on the exFAT
+   drive spent 7+ minutes listing tiles until the PostCSS worker crashed. */
+@source not "../public";
+
 /* Dark mode is driven by the data-theme attribute set by ThemeToggle / the
    no-flash init script in app/layout.tsx (system preference as the default). */
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
