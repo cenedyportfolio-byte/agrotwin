@@ -121,6 +121,37 @@ def test_gpu_matches_cpu(tmp: Path) -> bool:
     return True
 
 
+def test_gpu_bands_match_full(tmp: Path) -> bool:
+    """A canvas composited on the GPU in bands (too big for VRAM in one piece,
+    e.g. on a 6 GB card) must match the one-piece GPU canvas, frames crossing
+    band edges included. Skipped without CUDA."""
+    from app.services import gpu
+
+    if gpu.cuda_torch() is None:
+        return False
+    rng = np.random.default_rng(1)
+    frames = []
+    for i, (east, north, heading) in enumerate([(1000.0, 2000.0, 0.0), (1001.3, 2001.1, 180.0),
+                                                 (999.4, 1998.8, 37.0), (1000.6, 1999.2, 90.0)]):
+        p = tmp / f"band{i}.png"
+        Image.fromarray(rng.integers(0, 256, (H_IMG, W_IMG, 3), dtype=np.uint8)).save(p)
+        frames.append((m.FrameGeom(east, north, heading, AGL, FOCAL, W_IMG / 2, H_IMG / 2), p, W_IMG, H_IMG, p.name))
+    G, gt = m._ground_to_grid(E0, N0, GSD)
+    full, n_full = m._composite_gpu(m._GpuCompositor.create(GRID, GRID), frames, 1, G, gt)
+    banded, n_banded = m._composite_gpu_bands(frames, 1, G, gt, GRID, GRID, 256)  # 4 bands
+    assert n_full == n_banded == len(frames), (n_full, n_banded)
+    same_cover = ((full > 0).all(axis=-1) == (banded > 0).all(axis=-1)).mean()
+    diff = np.abs(full.astype(int) - banded.astype(int))
+    # float32 rounding of the per-band coordinate offsets may move a bilinear
+    # sample by a hair, or flip a pixel on a frame's very edge in or out (seen:
+    # 1 in 10^6); a band edge that dropped or misplaced a frame would show as
+    # whole rows of large errors
+    large = (diff.max(axis=-1) > 2).mean()
+    assert same_cover > 0.9999 and large < 1e-4 and (diff == 0).mean() > 0.999, \
+        (same_cover, large, (diff == 0).mean())
+    return True
+
+
 def main():
     test_heading_from_roll()
     test_lens_fold_back_is_refused()
@@ -128,6 +159,7 @@ def main():
         test_marker_lands_on_the_ground_position(Path(d))
         test_overlap_takes_the_nadir_frame(Path(d))
         ran = test_gpu_matches_cpu(Path(d))
+        ran = test_gpu_bands_match_full(Path(d)) and ran
     print("mosaic_service: all checks passed" + ("" if ran else " (GPU parity skipped: no CUDA)"))
 
 

@@ -1,6 +1,9 @@
 # Optional GPU / ML extras for backend/.venv-gpu (Python 3.11). The base API
 # runs from requirements.txt alone; these enable the photogrammetry, splat
-# training and trained-detector features. Install with the caches on E::
+# training and trained-detector features. setup.ps1 (Windows) and setup.sh
+# (Linux) install CUDA PyTorch and everything below automatically when an
+# NVIDIA GPU is detected (all prebuilt wheels: no compiler needed to install).
+# By hand, with the caches on E::
 #   uv pip install --python backend\.venv-gpu\Scripts\python.exe -r backend\requirements-gpu.txt
 #
 # torch must be the CUDA build matching the installed toolkit (CUDA 13.0 here):

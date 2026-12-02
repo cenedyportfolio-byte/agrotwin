@@ -1,4 +1,5 @@
 import os
+import shutil
 from pathlib import Path
 
 from pydantic_settings import BaseSettings
@@ -13,6 +14,9 @@ AGROTWIN_ROOT = BACKEND_DIR.parent
 # AGROTWIN_DATA_DIR moves all data (database, uploads, maps) elsewhere, e.g. a
 # big disk on the server; every folder below follows it
 DATA_DIR = Path(os.environ.get("AGROTWIN_DATA_DIR") or AGROTWIN_ROOT / "data")
+# nvidia-smi comes with the NVIDIA driver: processing that runs outside this
+# Python (OpenDroneMap in Docker) then defaults to the GPU too
+NVIDIA_GPU = shutil.which("nvidia-smi") is not None
 
 
 def _default_raw_data_root() -> Path:
@@ -87,8 +91,11 @@ class Settings(BaseSettings):
     # runs in Docker on the RGB photos and its results replace the quick ones.
     # Off by default (a laptop may lack Docker or the hours); on for the server.
     odm_enabled: bool = False
-    odm_image: str = "opendronemap/odm:latest"  # opendronemap/odm:gpu with odm_gpus on an NVIDIA server
-    odm_gpus: bool = False  # docker --gpus all (needs the NVIDIA Container Toolkit)
+    # On a machine with an NVIDIA GPU: the GPU image with docker --gpus all (needs
+    # the NVIDIA Container Toolkit on Linux, Docker Desktop's WSL 2 engine on
+    # Windows); AGROTWIN_ODM_IMAGE / AGROTWIN_ODM_GPUS override both.
+    odm_image: str = "opendronemap/odm:gpu" if NVIDIA_GPU else "opendronemap/odm:latest"
+    odm_gpus: bool = NVIDIA_GPU
     odm_min_photos: int = 20  # fewer cannot make a map worth hours of processing
     odm_timeout_hours: float = 12.0
     odm_build_3d: bool = True  # also the 3D reality mesh and point cloud for the 3D view

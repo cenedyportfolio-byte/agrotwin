@@ -368,12 +368,25 @@ def build_rgb_mosaic(survey: models.Survey, out_path: Path, epsg: int) -> dict |
 
     t0 = time.monotonic()
     comp = _GpuCompositor.create(H, W)
-    device = comp.device if comp else "cpu (opencv)"
+    # the whole canvas does not fit in VRAM (a big field on a 6 GB card, or
+    # Ollama holding memory): composite it in bands, each still on the GPU
+    band_rows = 0 if comp else _GpuCompositor.band_rows(W)
+    if comp:
+        device = comp.device
+    elif band_rows:
+        device = f"gpu ({gpu.cuda_torch().cuda.get_device_name(0)}), {math.ceil(H / band_rows)} bands"
+    else:
+        device = "cpu (opencv)"
     log.info("rgb mosaic: %d frames into %dx%d @ %.2f cm (native %.2f cm, decode 1/%d) on %s",
              len(jobs), W, H, gsd * 100, native * 100, reduce, device)
     if comp:
         canvas, used = _composite_gpu(comp, jobs, reduce, G, gt)
+    elif band_rows:
+        canvas, used = _composite_gpu_bands(jobs, reduce, G, gt, H, W, band_rows)
     else:
+        if gpu.cuda_torch() is not None:
+            log.warning("rgb mosaic: no room left on the GPU (another program holds its memory) - "
+                        "compositing on the CPU instead")
         canvas, used = _composite_cpu(jobs, reduce, G, gt, H, W)
     composite_s = time.monotonic() - t0
     _write_geotiff(out_path, canvas, E0, N0, gsd, epsg, nodata=0)
@@ -396,6 +409,56 @@ def _composite_gpu(comp: "_GpuCompositor", jobs, reduce: int, G, gt) -> tuple[np
         if used % 100 == 0:
             log.info("rgb mosaic: %d/%d frames", used, len(jobs))
     return comp.result(), used
+
+
+def _composite_gpu_bands(jobs, reduce: int, G, gt, H: int, W: int, band_rows: int) -> tuple[np.ndarray, int]:
+    """_composite_gpu for a canvas too big for VRAM: horizontal bands of
+    `band_rows`, one after another, each composited on the GPU. Every map pixel
+    is decided by the frames over it alone, so the bands join into the same
+    mosaic; a band decodes only the frames whose footprint can reach it."""
+    canvas = np.zeros((H, W, 3), np.uint8)
+    used: set[int] = set()
+    failed: set[int] = set()
+    for r_off in range(0, H, band_rows):
+        hb = min(band_rows, H - r_off)
+        gt_band = gt - np.array([0.0, r_off])  # band row = map row - r_off
+        near = [(i, job) for i, job in enumerate(jobs) if _may_reach(job, reduce, G, gt_band, hb)]
+        comp = _GpuCompositor.create(hb, W)
+        if comp is None:  # memory taken since band_rows() measured it
+            log.warning("rgb mosaic: no room left on the GPU for rows %d-%d - compositing them on the CPU",
+                        r_off, r_off + hb)
+            part, _ = _composite_cpu([job for _, job in near], reduce, G, gt_band, hb, W)
+            canvas[r_off:r_off + hb] = part
+            used.update(i for i, _ in near)
+            continue
+        for (i, job), decoded in gpu.prefetch(near, lambda ij: _decode_rgb_frame(ij[1][1], ij[1][2], reduce)):
+            if isinstance(decoded, OSError):
+                if i not in failed:
+                    log.warning("mosaic: skipping %s (%s)", job[4], decoded)
+                    failed.add(i)
+                continue
+            img, scale, xmp = decoded
+            g = _with_dewarp(job[0], xmp, job[2] or img.shape[1], job[3] or img.shape[0])
+            comp.add(img, g, scale, G, gt_band)
+            used.add(i)
+        canvas[r_off:r_off + hb] = comp.result()
+        log.info("rgb mosaic: rows %d-%d of %d done (%d frames)", r_off, r_off + hb, H, len(near))
+    return canvas, len(used)
+
+
+def _may_reach(job, reduce: int, G, gt, H: int) -> bool:
+    """Whether a frame's footprint can touch grid rows [0, H), from its stored
+    geometry alone (before decoding). Padded, because the lens calibration read
+    at decode time (_with_dewarp) moves the footprint a little."""
+    g, _, width, height, _ = job
+    if not width or not height:
+        return True
+    scale = 1.0 / reduce
+    M, t = _pixel_to_ground_affine(g, scale)
+    w, h = width * scale, height * scale
+    rows = (np.array([[0, 0], [w, 0], [w, h], [0, h]]) @ (G @ M).T + (G @ t + gt))[:, 1]
+    pad = 0.1 * (rows.max() - rows.min()) + 16
+    return rows.max() + pad > 0 and rows.min() - pad < H
 
 
 def _composite_cpu(jobs, reduce: int, G, gt, H: int, W: int) -> tuple[np.ndarray, int]:
@@ -447,6 +510,20 @@ class _GpuCompositor:
         except torch.cuda.OutOfMemoryError:
             gpu.release_gpu_memory()
             return None
+
+    BAND_STEP = 256  # band heights are multiples of this
+
+    @classmethod
+    def band_rows(cls, W: int) -> int:
+        """Rows of a W-wide canvas band that fit in VRAM now, next to the
+        headroom; 0 when not even one BAND_STEP does."""
+        torch = gpu.cuda_torch()
+        if torch is None:
+            return 0
+        gpu.release_gpu_memory()
+        free, _ = torch.cuda.mem_get_info()
+        rows = (free - gpu.GPU_HEADROOM_BYTES - cls.WORKSET_BYTES) // (5 * W)
+        return int(rows // cls.BAND_STEP * cls.BAND_STEP) if rows >= cls.BAND_STEP else 0
 
     def add(self, img_u8: np.ndarray, g: FrameGeom, scale: float, G, gt) -> None:
         torch = self.torch

@@ -182,7 +182,9 @@ def run(survey: models.Survey, project: Path, args: list[str], on_stage: Callabl
     if code != 0:
         text = "\n".join(tail)
         if code == 125:  # docker itself failed: no image, no daemon, a bad option
-            raise OdmUnavailable(f"docker could not start {settings.odm_image}: {text[-500:]}")
+            hint = (" (--gpus all: Docker cannot reach the NVIDIA GPU - install the NVIDIA Container Toolkit, "
+                    "or on Windows use Docker Desktop's WSL 2 engine)") if settings.odm_gpus else ""
+            raise OdmUnavailable(f"docker could not start {settings.odm_image}{hint}: {text[-500:]}")
         if any(s in text for s in _NOT_ENOUGH_OVERLAP):
             raise FlightProblem(
                 "The photos do not overlap enough to build a detailed map (the quick map is still there). Next time, "

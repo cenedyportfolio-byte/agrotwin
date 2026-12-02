@@ -323,6 +323,11 @@ def _cover_torch(torch, data: np.ndarray, nodata, method: str):
     return valid, valid & (band > multispectral_service.NDVI_VEGETATION_THRESHOLD)
 
 
+def _strip_bytes(bands: list[int], strip: int, cell_px: int, cols: int) -> int:
+    """Bytes of one read strip of `strip` cell rows across the whole raster."""
+    return len(bands) * strip * cell_px * cols * cell_px
+
+
 def _raster_cells(path: Path, method: str):
     """(cells, transform, crs, cell_px) with cells = (row, col, vegetation cover)
     for every CELL_M square that has enough valid pixels, or None when the
@@ -347,9 +352,15 @@ def _raster_cells(path: Path, method: str):
         if rows == 0 or cols == 0:
             return None
         strip = max(1, READ_STRIP_PX // cell_px)
-        # per-pixel index + per-cell counts on the GPU (~8x faster), numpy without CUDA
-        strip_bytes = len(bands) * strip * cell_px * cols * cell_px
-        torch = gpu.cuda_torch() if gpu.gpu_can_hold(strip_bytes * 12) else None
+        # per-pixel index + per-cell counts on the GPU (~8x faster), numpy without CUDA.
+        # A small GPU (6 GB) reads fewer cell rows at a time rather than leave the
+        # GPU: the counts are per cell, so the strip height does not change them.
+        torch = gpu.cuda_torch()
+        while torch is not None and strip > 1 and not gpu.gpu_can_hold(_strip_bytes(bands, strip, cell_px, cols) * 12):
+            strip //= 2
+        if torch is not None and not gpu.gpu_can_hold(_strip_bytes(bands, strip, cell_px, cols) * 12):
+            log.warning("analysis: no room left on the GPU (another program holds its memory) - counting on the CPU")
+            torch = None
         cells: list[tuple[int, int, float]] = []
         for r0 in range(0, rows, strip):
             nr = min(strip, rows - r0)

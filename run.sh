@@ -14,19 +14,57 @@ NEXT="node node_modules/next/dist/bin/next"   # no node_modules/.bin on exFAT
 # band orthophotos and analysis run on the NVIDIA GPU. AGROTWIN_PYTHON
 # overrides; ~/.venvs/agrotwin is the Linux CUDA venv when the drive's own
 # venvs are Windows builds (exFAT drive shared with Windows).
-PY=""
-FALLBACK=""
-for c in "${AGROTWIN_PYTHON:-}" "$PWD/backend/.venv-gpu/bin/python" "$HOME/.venvs/agrotwin/bin/python" "$PWD/backend/.venv/bin/python"; do
-  [ -n "$c" ] && [ -x "$c" ] || continue
-  [ -n "$FALLBACK" ] || FALLBACK="$c"
-  if "$c" -c "import torch, sys; sys.exit(0 if torch.cuda.is_available() else 1)" 2>/dev/null; then PY="$c"; break; fi
-done
-if [ -z "$PY" ]; then
+resolve_backend_python() {
+  PY=""
+  FALLBACK=""
+  GPU_DEV=""
+  for c in "${AGROTWIN_PYTHON:-}" "$PWD/backend/.venv-gpu/bin/python" "$HOME/.venvs/agrotwin/bin/python" "$PWD/backend/.venv/bin/python"; do
+    [ -n "$c" ] && [ -x "$c" ] || continue
+    [ -n "$FALLBACK" ] || FALLBACK="$c"
+    # one process: a cold "import torch" from a USB drive can take a minute
+    if GPU_DEV="$("$c" -c "import fastapi, torch, sys; ok = torch.cuda.is_available(); print(torch.cuda.get_device_name(0) if ok else ''); sys.exit(0 if ok else 1)" 2>/dev/null)"; then
+      PY="$c"
+      break
+    fi
+    GPU_DEV=""
+  done
+}
+
+resolve_backend_python
+# nvidia-smi installed = an NVIDIA machine, even when it fails right now (e.g.
+# a kernel update before the reboot): setup.sh then names the driver problem
+# instead of the backend quietly running on the CPU
+HAS_GPU=0
+if command -v nvidia-smi >/dev/null 2>&1; then
+  HAS_GPU=1
+fi
+
+NEED_SETUP=0
+[ -n "$FALLBACK" ] || NEED_SETUP=1
+[ -d frontend/node_modules ] || NEED_SETUP=1
+# backend/.venv/.cpu-only: ./setup.sh --cpu-only chose the CPU on this NVIDIA machine
+if [ "$HAS_GPU" -eq 1 ] && [ -z "$PY" ] && [ ! -f backend/.venv/.cpu-only ]; then
+  NEED_SETUP=1
+fi
+if [ "$NEED_SETUP" -eq 1 ]; then
+  echo "Dependencies not ready - running ./setup.sh..."
+  ./setup.sh
+  resolve_backend_python
+fi
+
+if [ -n "$PY" ]; then
+  echo "Processing on the GPU: ${GPU_DEV:-NVIDIA GPU} ($PY)"
+elif [ "$HAS_GPU" -eq 1 ] && [ ! -f backend/.venv/.cpu-only ]; then
+  # setup.sh refuses to leave an NVIDIA machine on the CPU; this is a backend
+  # Python that lost its CUDA PyTorch afterwards (e.g. a driver update)
+  echo "ERROR: this machine has an NVIDIA GPU but no backend Python whose PyTorch can use it." >&2
+  echo "  Run ./setup.sh to repair it, or ./setup.sh --cpu-only to run on the CPU." >&2
+  exit 1
+else
   [ -n "$FALLBACK" ] || { echo "run ./setup.sh first"; exit 1; }
   PY="$FALLBACK"
-  echo "WARNING: no Python with CUDA torch found - processing will run on the CPU"
+  echo "WARNING: no Python with CUDA torch found - processing will run on the CPU ($PY)"
 fi
-echo "backend python: $PY"
 
 # cuDNN and other NVIDIA pip-package libraries live inside site-packages;
 # add them to LD_LIBRARY_PATH so torch.nn.functional.conv2d finds cuDNN.
@@ -44,6 +82,10 @@ if [ -z "${AGROTWIN_OLLAMA_BASE_URL:-}" ]; then
     export AGROTWIN_OLLAMA_BASE_URL="http://127.0.0.1:11435"
     export AGROTWIN_OLLAMA_MODEL="${AGROTWIN_OLLAMA_MODEL:-llama3.2:3b}"
     echo "Ollama detected on port 11435 (model: $AGROTWIN_OLLAMA_MODEL)"
+  elif curl -s --max-time 0.5 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
+    # Ollama's own default port (the backend's default is 11435)
+    export AGROTWIN_OLLAMA_BASE_URL="http://127.0.0.1:11434"
+    echo "Ollama detected on port 11434"
   fi
 fi
 

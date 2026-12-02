@@ -70,11 +70,13 @@ def test_photos_args_and_project(db):
     odm_service.prepare(survey)  # again: stale files go, the others stay
     assert not (project / "images" / "leftover.JPG").exists()
 
+    gpus_default = settings.odm_gpus  # True on a machine with an NVIDIA driver
+    settings.odm_gpus = False
     cmd = odm_service.docker_command(survey.id, project, args)
     assert cmd[:2] == ["docker", "run"] and f"{project.resolve()}:/datasets/code" in cmd and "--gpus" not in cmd
     settings.odm_gpus = True
     assert "--gpus" in odm_service.docker_command(survey.id, project, args)
-    settings.odm_gpus = False
+    settings.odm_gpus = gpus_default
 
 
 def test_wants_detailed_map(db):

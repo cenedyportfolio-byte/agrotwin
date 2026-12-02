@@ -6,8 +6,10 @@
 #   .\run.ps1 stop         stops servers started by any of the above, even
 #                          from another window
 # From the repo root, npm start / npm run start:lan / npm run stop call this.
-# Backend :8000 (from backend\.venv-gpu when present, else backend\.venv),
-# frontend :3000. Ctrl-C stops both. Logs go to .\logs\.
+# Backend :8000 from the first Python whose PyTorch sees an NVIDIA GPU
+# (AGROTWIN_PYTHON, backend\.venv-gpu, then backend\.venv); on a PC with an
+# NVIDIA GPU it refuses to start on the CPU unless .\setup.ps1 -CpuOnly chose
+# that. Frontend :3000. Ctrl-C stops both. Logs go to .\logs\.
 # Everything project-related stays on this drive: temp files, package caches
 # and compiled CUDA kernels live under .\.cache\.
 param([ValidateSet("prod", "dev", "stop")][string]$Mode = "prod", [switch]$Lan)
@@ -66,26 +68,73 @@ $env:UV_CACHE_DIR = "$root\.cache\uv"
 $env:PIP_CACHE_DIR = "$root\.cache\pip"
 $env:TORCH_EXTENSIONS_DIR = "$root\.cache\torch_extensions"
 
-$python = "$root\backend\.venv-gpu\Scripts\python.exe"
-if (-not (Test-Path $python)) { $python = "$root\backend\.venv\Scripts\python.exe" }
-# setup.ps1 writes the stamp once pip has finished, so a .venv left half
-# installed by a failed setup is set up again rather than started
-$cpuVenvIncomplete = ($python -eq "$root\backend\.venv\Scripts\python.exe") -and
-  (-not (Test-Path "$root\backend\.venv\.setup-complete"))
-$needSetup = (-not (Test-Path $python)) -or $cpuVenvIncomplete -or (-not (Test-Path "$root\frontend\node_modules"))
+function Find-NvidiaSmiPath {
+  $cmd = Get-Command nvidia-smi -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($cmd) { return $cmd.Source }
+  foreach ($p in "$env:ProgramFiles\NVIDIA Corporation\NVSMI\nvidia-smi.exe", "$env:SystemRoot\System32\nvidia-smi.exe") {
+    if (Test-Path $p) { return $p }
+  }
+  return $null
+}
+
+function Resolve-BackendPython {
+  param([string]$RootDir)
+  $candidates = @()
+  if ($env:AGROTWIN_PYTHON) { $candidates += $env:AGROTWIN_PYTHON }
+  $candidates += "$RootDir\backend\.venv-gpu\Scripts\python.exe"
+  $candidates += "$RootDir\backend\.venv\Scripts\python.exe"
+
+  $fallback = $null
+  $ErrorActionPreference = "Continue"
+  foreach ($cand in $candidates) {
+    if ((-not $cand) -or (-not (Test-Path $cand))) { continue }
+    if (-not $fallback) { $fallback = $cand }
+    # one process: a cold "import torch" from an HDD can take a minute
+    $dev = & $cand -c "import fastapi, torch, sys; ok = torch.cuda.is_available(); print(torch.cuda.get_device_name(0) if ok else ''); sys.exit(0 if ok else 1)" 2>$null
+    if ($LASTEXITCODE -eq 0) {
+      $ErrorActionPreference = "Stop"
+      return @{ Python = $cand; HasCuda = $true; Device = "$($dev | Select-Object -Last 1)".Trim() }
+    }
+  }
+  $ErrorActionPreference = "Stop"
+  return @{ Python = $fallback; HasCuda = $false; Device = $null }
+}
+
+$gpuStamp = "$root\backend\.venv-gpu\.setup-complete"
+$cpuStamp = "$root\backend\.venv\.setup-complete"
+# written by .\setup.ps1 -CpuOnly on an NVIDIA machine: the CPU was chosen
+$cpuOnlyFlag = "$root\backend\.venv\.cpu-only"
+# nvidia-smi installed = an NVIDIA machine, even when it fails right now: a
+# broken driver must lead to setup.ps1 naming the problem, not to the CPU
+$smiPath = Find-NvidiaSmiPath
+$hasGpu = [bool]$smiPath
+
+$resolved = Resolve-BackendPython -RootDir $root
+$python = $resolved.Python
+
+$pythonHealthy = $false
+if ($python) {
+  $ErrorActionPreference = "Continue"
+  & $python -c "import fastapi, uvicorn" 2>$null | Out-Null
+  $pythonHealthy = ($LASTEXITCODE -eq 0)
+  $ErrorActionPreference = "Stop"
+}
+
+$cpuVenvIncomplete = (-not $resolved.HasCuda) -and (Test-Path "$root\backend\.venv\Scripts\python.exe") -and (-not (Test-Path $cpuStamp))
+$gpuVenvNeeded = $hasGpu -and (-not $resolved.HasCuda) -and (-not (Test-Path $cpuOnlyFlag))
+$needSetup = (-not $pythonHealthy) -or $cpuVenvIncomplete -or $gpuVenvNeeded -or (-not (Test-Path "$root\frontend\node_modules"))
 if ($needSetup) {
   if (Test-Path "$root\setup.ps1") {
-    Write-Host "Dependencies not installed yet - running setup.ps1 first..." -ForegroundColor Yellow
+    Write-Host "Dependencies not ready - running setup.ps1 (GPU-first)..." -ForegroundColor Yellow
     & powershell -NoProfile -ExecutionPolicy Bypass -File "$root\setup.ps1" -NoStart
     if ($LASTEXITCODE -ne 0) {
       Write-Host "Setup did not finish - fix the error above, then run npm start again." -ForegroundColor Red
       exit 1
     }
-    # re-resolve Python after setup
-    $python = "$root\backend\.venv-gpu\Scripts\python.exe"
-    if (-not (Test-Path $python)) { $python = "$root\backend\.venv\Scripts\python.exe" }
+    $resolved = Resolve-BackendPython -RootDir $root
+    $python = $resolved.Python
   }
-  if (-not (Test-Path $python)) {
+  if (-not $python) {
     Write-Host "No backend virtualenv found. Run .\setup.ps1 first, or manually:" -ForegroundColor Red
     Write-Host "  python -m venv backend\.venv"
     Write-Host "  backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt"
@@ -94,6 +143,30 @@ if ($needSetup) {
   if (-not (Test-Path "$root\frontend\node_modules")) {
     Write-Host "frontend\node_modules missing. Run .\setup.ps1 first, or: cd frontend; npm ci" -ForegroundColor Red
     exit 1
+  }
+}
+
+if ($resolved.HasCuda) {
+  Write-Host "Processing on the GPU: $($resolved.Device) ($python)" -ForegroundColor Green
+} elseif ($hasGpu -and -not (Test-Path $cpuOnlyFlag)) {
+  # setup.ps1 refuses to leave an NVIDIA machine on the CPU; this is a backend
+  # Python that lost its CUDA PyTorch afterwards (e.g. a driver update)
+  Write-Host "ERROR: this PC has an NVIDIA GPU but the backend's PyTorch cannot use it ($python)." -ForegroundColor Red
+  Write-Host "  Run .\setup.ps1 to repair it, or .\setup.ps1 -CpuOnly to run on the CPU." -ForegroundColor Red
+  exit 1
+} else {
+  Write-Host "WARNING: processing runs on the CPU (slow) - no CUDA PyTorch backend is active." -ForegroundColor Yellow
+  Write-Host "  With an NVIDIA card: install its driver, then run .\setup.ps1" -ForegroundColor Yellow
+}
+
+# Ask AI: the backend's default Ollama address is :11435 (the ollama-agrotwin
+# service on Linux), but the Ollama app for Windows listens on :11434
+if (-not $env:AGROTWIN_OLLAMA_BASE_URL) {
+  foreach ($port in 11435, 11434) {
+    if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) {
+      $env:AGROTWIN_OLLAMA_BASE_URL = "http://127.0.0.1:$port"
+      break
+    }
   }
 }
 
@@ -151,8 +224,8 @@ if ($Lan) {
   if ($ip) { Write-Host "LAN: http://${ip}:3000  API http://${ip}:8000  (use these in mobile\.env; allow ports 3000/8000 in Windows Firewall)" }
 }
 Write-Host "Logs: logs\backend.log, logs\frontend.log   Ctrl-C stops both servers."
-if (-not (Get-NetTCPConnection -LocalPort 11434 -State Listen -ErrorAction SilentlyContinue)) {
-  Write-Host "Note: Ollama is not running, so Ask AI can't use the local model - start the Ollama app."
+if (-not $env:AGROTWIN_OLLAMA_BASE_URL) {
+  Write-Host "Note: Ollama is not running, so Ask AI can't use the local model - start the Ollama app, then npm start again."
 }
 Set-Content -Path $pidFile -Value $PID
 try {
