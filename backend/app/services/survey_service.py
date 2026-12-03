@@ -241,7 +241,7 @@ def delete_survey_files(survey: models.Survey) -> None:
     outputs, manual imports and caches. Frames and sidecars registered in
     place (DJI mission folders on the user's drive) are never touched, and
     neither are the photogrammetry/splat pipeline outputs under data/splats/
-    and frontend/public/{tiles,models,splats}/<survey_id>/ — those are
+    and the field files (settings.field_files_dir/{tiles,models,splats}/<survey_id>/) — those are
     managed by the scripts that build them."""
     import shutil
 

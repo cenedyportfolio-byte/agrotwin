@@ -22,7 +22,7 @@ export interface SplatLayerProps {
 }
 
 /** Photorealistic mode: loads the survey's Gaussian-splat 3D Tileset
- * (frontend/public/splats/<survey_id>/tileset.json, produced by
+ * (data/field-files/splats/<survey_id>/tileset.json, produced by
  * backend/scripts/build_splats.py from the survey's own frames — SfM →
  * 3DGS → 3D Tiles, geo-aligned to the RTK camera positions). Local files,
  * no Cesium Ion. Removed again when the mode changes. */

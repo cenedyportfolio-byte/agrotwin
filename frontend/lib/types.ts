@@ -311,6 +311,8 @@ export interface SurveyAvailability {
   gnss_ppk: boolean;
   dsm: boolean;
   vector_overlays: boolean;
+  /** An OpenDroneMap detailed map is imported: making it again replaces it (the current one stays until then). */
+  detailed_map?: boolean;
 }
 
 export interface DetectionZone {

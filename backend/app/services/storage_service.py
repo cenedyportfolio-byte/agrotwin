@@ -41,6 +41,11 @@ _DJI_TAIL = re.compile(r"/(DJI_[^/]+/[^/]+)$")
 
 def _reroots() -> tuple[tuple[str, Path], ...]:
     return (
+        # map tiles, 3D models, splats: in the field-files folder, also when
+        # stored as frontend/public/... (where they were kept before), unless
+        # this machine has not moved them yet (move_old_field_files)
+        ("/field-files/", settings.field_files_dir),
+        ("/frontend/public/", settings.field_files_dir),
         # a checkout under another name, or the data on its own disk (AGROTWIN_DATA_DIR)
         ("/frontend/public/", AGROTWIN_ROOT / "frontend" / "public"),
         ("/data/", settings.data_dir),
@@ -64,6 +69,58 @@ def resolve_path(file_path: str) -> Path:
     if m and (cand := settings.raw_data_root / m.group(1)).exists():
         return cand
     return Path(file_path)
+
+
+# the field files' folders: served at /tiles/, /models/, /splats/
+FIELD_FOLDERS = ("tiles", "models", "splats")
+
+
+def move_old_field_files(say=lambda message: None) -> int:
+    """Moves the map tiles, 3D models and splats an older version wrote under
+    frontend/public into settings.field_files_dir, where they are now made
+    and served: `next start` lists every file in public/ before it answers its
+    first request (minutes for the tiles on an exFAT drive). Each flight's
+    folder is renamed in one step on the same disk (copied across disks).
+    Where a flight is in both, the field-files copy is the newer one and is
+    kept. Returns the number of flight folders moved; nothing to move: 0.
+    `say` gets a line before a move starts and after it ends."""
+    import shutil
+
+    old_root = AGROTWIN_ROOT / "frontend" / "public"
+    todo = []
+    for folder in FIELD_FOLDERS:
+        old, new = old_root / folder, settings.field_files_dir / folder
+        if old.is_dir() and old.resolve() != new.resolve():
+            todo += [(entry, new / entry.name) for entry in sorted(old.iterdir())]
+    if not todo:
+        return 0
+
+    def move(src: Path, dst: Path) -> None:
+        if not dst.exists() and not dst.is_symlink():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(src), str(dst))
+        elif src.is_dir() and not src.is_symlink() and dst.is_dir():
+            for child in list(src.iterdir()):
+                move(child, dst / child.name)
+            src.rmdir()
+        else:
+            src.unlink()  # the field-files copy is the newer one
+
+    say(f"Moving the map files of {len(todo)} flights out of frontend/public into {settings.field_files_dir} (once)...")
+    moved = 0
+    for src, dst in todo:
+        try:
+            move(src, dst)
+            moved += 1
+        except OSError as exc:  # a file in use (Windows): left for the next start
+            say(f"  could not move {src}: {exc}")
+    for folder in FIELD_FOLDERS:
+        try:
+            (old_root / folder).rmdir()  # only when empty
+        except OSError:
+            pass
+    say(f"Moved {moved} of {len(todo)}: the web app no longer reads them at start.")
+    return moved
 
 
 def file_exists(file_path: str) -> bool:

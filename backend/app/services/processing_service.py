@@ -83,6 +83,9 @@ UNEXPECTED_FAILURE = ("Something went wrong while making the map. It is not some
                       "try again later, or ask your AgroTwin contact.")
 DETAILED_FAILURE = ("The detailed map could not be made this time — your quick map is still there. "
                     "AgroTwin staff can see why.")
+# a re-run next to an imported detailed map (odm_service.run_folder) leaves it untouched
+DETAILED_REDO_FAILURE = ("The detailed map could not be made again this time — your current detailed map is "
+                         "still there. AgroTwin staff can see why.")
 
 # The step in progress maps to one of §21's named states.
 # generating_orthomosaic is the direct-georeferencing quick mosaic
@@ -377,7 +380,12 @@ def run_detailed_pipeline(db: Session, job: models.ProcessingJob) -> None:
     from app.services.analysis_service import analyze_survey
 
     survey = job.survey
-    project, chosen = odm_service.prepare(survey)
+    # resume only a run that was cut off; otherwise start clean, next to the
+    # current detailed map if there is one (odm_service.run_folder)
+    folder, resume = odm_service.run_folder(survey)
+    if resume:
+        set_step_note(db, job, "odm_reconstruction", "carrying on where it was cut off")
+    project, chosen = odm_service.prepare(survey, folder)
     if len(chosen) < settings.odm_min_photos:
         raise FlightProblem(f"Only {len(chosen)} photos have a GPS position — too few for a detailed map.")
     _complete(db, job, "odm_prepare")
@@ -389,10 +397,12 @@ def run_detailed_pipeline(db: Session, job: models.ProcessingJob) -> None:
         progress.at((i - 1) / n, f"{words[:1].upper()}{words[1:]} (stage {i} of {n})")
 
     odm_service.run(survey, project, args, on_stage)
+    project = odm_service.promote_run(survey.id, project)  # a re-run's folder replaces the old one now
     _complete(db, job, "odm_reconstruction")
 
     odm_service.import_run(db, survey, project, mesh=settings.odm_build_3d)
     odm_service.drop_photo_copies(project)
+    odm_service.drop_old_run(survey.id)
     _complete(db, job, "odm_import")
 
     db.refresh(survey)

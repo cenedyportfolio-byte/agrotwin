@@ -77,7 +77,7 @@ def test_tiles(db):
                                   file_path=str(_raster(settings.surveys_dir / survey.id / f"{layer}.tif"))))
         # tiles from an earlier run, replaced as each layer is redone
         db.add(models.SurveyAsset(survey_id=survey.id, asset_type=layer, format="xyz", source="photogrammetry_odm",
-                                  file_path=str(settings.public_tiles_dir / survey.id / layer)))
+                                  file_path=str(settings.field_files_dir / "tiles" / survey.id / layer)))
     db.commit()
     db.refresh(survey)
     real = tile_service.build_xyz_tiles

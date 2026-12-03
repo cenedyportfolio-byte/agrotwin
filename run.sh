@@ -3,8 +3,8 @@
 #   ./run.sh        production: builds the frontend when its source changed, then serves it
 #   ./run.sh dev    hot-reloading dev servers (slow from a USB/exFAT drive)
 # Backend :8000, frontend :3000. Ctrl-C stops both.
-# The production server lists frontend/public at startup: after building new
-# tiles / models / splats, restart it (Ctrl-C, ./run.sh) so they are served.
+# Map tiles, 3D models and splats live in data/field-files and are served as
+# soon as they are made (frontend/lib/server/fieldFiles): no restart needed.
 set -euo pipefail
 cd "$(dirname "$0")"
 MODE="${1:-prod}"
@@ -74,6 +74,8 @@ if [ -n "$NV_LIBS" ]; then
   echo "NVIDIA libs added to LD_LIBRARY_PATH"
 fi
 
+# stored paths follow the checkout; also moves map files an older version kept
+# under frontend/public into data/field-files, once (says so on stderr)
 ( cd backend && "$PY" -m scripts.relocate_paths >/dev/null ) || true
 
 # Auto-detect local Ollama: default service (11435 from ollama-agrotwin, or 11434)

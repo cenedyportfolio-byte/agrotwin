@@ -5,20 +5,27 @@ import { Readable } from "node:stream";
 import type { NextRequest } from "next/server";
 
 /**
- * Field data written to public/ after the website was built — the map tiles,
- * 3D models and splats of a flight processed since. `next start` serves only
- * the public files that existed at build time (Next checks them before any
- * route), so without this a new flight's map tiles answered 404 and the
- * viewer fell back to the blurry flat preview until the next build.
+ * The field data the viewer loads as files — a flight's map tiles, 3D models
+ * and splats — at /tiles/, /models/, /splats/<flight id>/…, from the data
+ * folder's field-files/ (the backend's settings.field_files_dir). Not from
+ * public/: `next start` lists every file there before it answers its first
+ * request (minutes for the map tiles on the exFAT drive), and serves only the
+ * files that were there when it started.
  *
  * Each file is served once the backend agrees this user may see that flight —
  * the same question nginx asks it on the university server (GET
  * /api/auth/file-access), remembered for a minute per sign-in and flight.
  */
 
-// turbopackIgnore: the build traces fs paths it can work out, and this one
-// would make it list every tile under public/ — minutes on the exFAT drive
-const PUBLIC = path.join(/* turbopackIgnore: true */ process.cwd(), "public");
+// turbopackIgnore: the build traces fs paths it can work out, and these would
+// make it list every tile — minutes on the exFAT drive
+const DATA_DIR = process.env.AGROTWIN_DATA_DIR || path.join(/* turbopackIgnore: true */ process.cwd(), "..", "data");
+const ROOTS = [
+  process.env.AGROTWIN_FIELD_FILES_DIR || path.join(/* turbopackIgnore: true */ DATA_DIR, "field-files"),
+  // where an older version kept them, until the backend's start moves them
+  // (scripts.relocate_paths); `next start` then serves them itself anyway
+  path.join(/* turbopackIgnore: true */ process.cwd(), "public"),
+];
 const API = process.env.AGROTWIN_API_URL ?? "http://127.0.0.1:8000";
 const SESSION_COOKIE = "agrotwin_session"; // as in proxy.ts
 const ALLOW_MS = 60_000;
@@ -57,28 +64,36 @@ async function mayRead(request: NextRequest, folder: FieldFolder, parts: string[
   return res.status === 401 ? 401 : 404; // someone else's flight looks like no flight
 }
 
+/** The file and its size, from the first folder that has it; null when none does. */
+async function findFile(folder: FieldFolder, parts: string[]): Promise<{ file: string; size: number } | null> {
+  for (const base of ROOTS) {
+    const root = path.join(base, folder);
+    const file = path.join(root, ...parts);
+    if (!file.startsWith(root + path.sep)) return null; // the file must stay inside <root>/<folder>
+    try {
+      const info = await stat(file);
+      if (info.isFile()) return { file, size: info.size };
+    } catch {
+      // not in this folder
+    }
+  }
+  return null;
+}
+
 export async function serveFieldFile(request: NextRequest, folder: FieldFolder, parts: string[]): Promise<Response> {
   const notFound = () => new Response("Not found", { status: 404 });
-  // /<folder>/<flight id>/…: plain names only, and the file must stay inside public/<folder>
+  // /<folder>/<flight id>/…: plain names only
   if (parts.length < 2 || !/^[A-Za-z0-9_-]+$/.test(parts[0]) || parts.some((p) => p === "." || p === ".." || /[\\\0]/.test(p))) {
     return notFound();
   }
-  const root = path.join(PUBLIC, folder);
-  const file = path.join(root, ...parts);
-  if (!file.startsWith(root + path.sep)) return notFound();
 
   const status = await mayRead(request, folder, parts);
   if (status === 401) return new Response("Please sign in", { status: 401 });
   if (status !== 200) return notFound();
 
-  let size: number;
-  try {
-    const info = await stat(file);
-    if (!info.isFile()) return notFound();
-    size = info.size;
-  } catch {
-    return notFound();
-  }
+  const found = await findFile(folder, parts);
+  if (!found) return notFound();
+  const { file, size } = found;
   const body = Readable.toWeb(createReadStream(file)) as ReadableStream;
   return new Response(body, {
     headers: {

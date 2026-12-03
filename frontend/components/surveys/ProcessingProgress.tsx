@@ -112,18 +112,23 @@ function Overall({ job, working, now }: { job: ProcessingJob; working: boolean; 
   return (
     <div className="mb-4">
       <div className="flex items-end justify-between gap-3">
-        <div className="flex items-baseline gap-2">
-          <span className="text-3xl font-semibold leading-none tabular-nums">
-            {Math.floor(pct)}
-            <span className="text-lg">%</span>
-          </span>
-          <span className="text-xs text-muted-foreground">
-            {done ? "done" : failed ? "stopped here" : `done · ${Math.ceil(100 - pct)}% left`}
-          </span>
-        </div>
+        {failed ? (
+          // a percentage would only count the steps that finished before it stopped
+          <span className="text-2xl font-semibold leading-none text-problem">Stopped</span>
+        ) : (
+          <div className="flex items-baseline gap-2">
+            <span className="text-3xl font-semibold leading-none tabular-nums">
+              {Math.floor(pct)}
+              <span className="text-lg">%</span>
+            </span>
+            <span className="text-xs text-muted-foreground">{done ? "done" : `done · ${Math.ceil(100 - pct)}% left`}</span>
+          </div>
+        )}
         <div className="text-right text-xs tabular-nums text-muted-foreground">
           {left != null && <div className="font-medium text-foreground">about {span(left)} left</div>}
-          {elapsed != null && elapsed >= 1 && <div>{done ? `took ${span(elapsed)}` : `${span(elapsed)} so far`}</div>}
+          {elapsed != null && elapsed >= 1 && (
+            <div>{done ? `took ${span(elapsed)}` : failed ? `ran ${span(elapsed)}` : `${span(elapsed)} so far`}</div>
+          )}
         </div>
       </div>
       <div

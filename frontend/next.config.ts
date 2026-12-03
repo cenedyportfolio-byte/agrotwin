@@ -24,9 +24,10 @@ const nextConfig: NextConfig = {
     "bayazid.cenedypalma.com",
     ...extraOrigins,
   ],
-  // The field data under public/ (map tiles, 3D models, splats: hundreds of
-  // thousands of files) is served, never bundled: keep it out of the build's
-  // file tracing, which otherwise walks all of it on every build.
+  // The field data (map tiles, 3D models, splats: hundreds of thousands of
+  // files) is served from the data folder (lib/server/fieldFiles), never
+  // bundled: keep it out of the build's file tracing, which would otherwise
+  // walk all of it, also where an older version kept it under public/.
   outputFileTracingExcludes: {
     "/*": ["public/tiles/**/*", "public/models/**/*", "public/splats/**/*"],
   },

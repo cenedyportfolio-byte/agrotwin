@@ -335,8 +335,12 @@ models, splats — are always served locally. Settings shows what is active.
 On Linux run the same modules with the CUDA venv, e.g.
 `~/.venvs/agrotwin/bin/python -m scripts.build_band_orthos --survey <id>`.
 
-Outputs land in `frontend/public/{tiles,models,splats}/<survey_id>/` and are
-picked up by the viewer on the next page load.
+Outputs land in `data/field-files/{tiles,models,splats}/<survey_id>/` (the
+web app serves them at `/tiles/`, `/models/`, `/splats/`) and are picked up by
+the viewer on the next page load. They are kept out of `frontend/public`:
+`next start` lists every file there before it answers, minutes for the map
+tiles. An older checkout's files there are moved over once by
+`scripts.relocate_paths`, which the start scripts run.
 
 **Why the band orthophotos exist.** The quick mosaics place every frame from
 its GPS position and the gimbal's reported attitude on flat ground. Checked

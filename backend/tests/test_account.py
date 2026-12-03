@@ -28,8 +28,8 @@ from app.services import account_service, agreement_service, boundary_file_servi
 from app.services import processing_service as ps  # noqa: E402
 
 init_db()
-# map tiles and 3D files go to the website's public folder: here, a scratch one
-settings.public_tiles_dir = _TMP / "public" / "tiles"
+# map tiles and 3D files: in the field-files folder (under the scratch data
+# folder), or where an older version kept them, the website's public folder
 account_service.PUBLIC = _TMP / "public"
 
 
@@ -109,9 +109,10 @@ def test_delete_own_account():
         kept_field, kept_survey = farm_with_flight(db, other)
         auth.create_session(db, farmer)
         db.commit()
-        made = [settings.surveys_dir / survey.id / "mosaic.tif", settings.public_tiles_dir / survey.id / "orthomosaic" / "0.png",
-                account_service.PUBLIC / "models" / survey.id / "model.glb", boundary_file_service.flight_plan_dir(field.id) / "flight_plan.kmz"]
-        kept = [settings.surveys_dir / kept_survey.id / "mosaic.tif", settings.public_tiles_dir / kept_survey.id / "orthomosaic" / "0.png"]
+        made = [settings.surveys_dir / survey.id / "mosaic.tif", settings.field_files_dir / "tiles" / survey.id / "orthomosaic" / "0.png",
+                settings.field_files_dir / "models" / survey.id / "model.glb", account_service.PUBLIC / "splats" / survey.id / "splat.glb",
+                boundary_file_service.flight_plan_dir(field.id) / "flight_plan.kmz"]
+        kept = [settings.surveys_dir / kept_survey.id / "mosaic.tif", settings.field_files_dir / "tiles" / kept_survey.id / "orthomosaic" / "0.png"]
         drive = _TMP / "drive" / "p.jpg"  # the photo read where it is on the drive
         for f in [*made, *kept, drive]:
             f.parent.mkdir(parents=True, exist_ok=True)

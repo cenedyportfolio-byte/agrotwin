@@ -533,6 +533,8 @@ def delete_survey_asset(survey_id: str, asset_id: str, db: Session = Depends(get
 
 @router.get("/{survey_id}/availability", response_model=schemas.SurveyAssetsAvailability)
 def get_survey_availability(survey_id: str, db: Session = Depends(get_db)):
+    from app.services import odm_service
+
     survey = _get_survey(db, survey_id)
 
     asset_types = {a.asset_type for a in survey.assets}
@@ -552,6 +554,7 @@ def get_survey_availability(survey_id: str, db: Session = Depends(get_db)):
         gnss_ppk=any(t.startswith("gnss_") for t in asset_types),
         dsm="dsm" in asset_types,
         vector_overlays="geojson" in asset_types,
+        detailed_map=odm_service.has_detailed_map(survey),
     )
 
 

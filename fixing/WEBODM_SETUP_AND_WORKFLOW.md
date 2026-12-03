@@ -70,7 +70,7 @@ cd backend && python -m scripts.import_odm --survey <survey_id> --odm-dir <path_
    AgroTwin generates Web-Mercator WebP tiles down to **zoom 24** (`MAX_ZOOM_CAP`; chosen from the raster's GSD, so a 0.8-1.0 cm orthophoto gets z24), preserving individual leaf detail for Cesium.
 
 4. **Cesium 3D Twin**:
-   The 3D textured mesh is placed in `frontend/public/models/<survey_id>/` and renders immediately when switching to **3D Twin Mode**.
+   The 3D textured mesh is placed in `data/field-files/models/<survey_id>/` and renders immediately when switching to **3D Twin Mode**.
 
 ---
 

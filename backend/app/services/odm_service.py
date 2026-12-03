@@ -34,13 +34,12 @@ from pathlib import Path
 from sqlalchemy.orm import Session
 
 from app import models
-from app.config import AGROTWIN_ROOT, NVIDIA_GPU, settings
+from app.config import NVIDIA_GPU, settings
 from app.services import progress
 
 log = logging.getLogger(__name__)
 
 SOURCE = "photogrammetry_odm"
-PUBLIC_MODELS = AGROTWIN_ROOT / "frontend" / "public" / "models"
 
 # ODM's stages in order, with what a farmer would call them
 STAGES = [
@@ -68,7 +67,74 @@ class OdmUnavailable(RuntimeError):
 
 
 def project_dir(survey_id: str) -> Path:
+    """The ODM run the survey's detailed map was imported from (read again by
+    the band orthophotos, the point-cloud and mesh tilers)."""
     return settings.surveys_dir / survey_id / "odm"
+
+
+# -- Where a run works: resume only what was cut off ---------------------------
+# ODM resumes a project by skipping every stage whose outputs exist. That is
+# right after an interruption (an API restart mid-run) and wrong after a run
+# that ended: with --optimize-disk-space a finished run has deleted what its
+# later stages read, so re-running one stopped at the dense step ("failed
+# reloading image" for every photo; ODM then blames "strange values in the
+# reconstruction"). RUNNING_MARK exists only while ODM runs, so it is still
+# there only after an interruption: then the run resumes; otherwise it starts
+# clean. Next to an imported detailed map a run works in odm-next/, so that
+# map, and the files it is read from, stay whole until the new one is made.
+
+RUNNING_MARK = ".agrotwin-odm-running"
+_KEEP_ON_CLEAN = {"images", "gcp_list.txt", "agrotwin_odm.log"}
+
+
+def next_dir(survey_id: str) -> Path:
+    return settings.surveys_dir / survey_id / "odm-next"
+
+
+def run_folder(survey: models.Survey) -> tuple[Path, bool]:
+    """(folder this run's ODM works in, whether it resumes an interrupted run there)."""
+    live, nxt = project_dir(survey.id), next_dir(survey.id)
+    for folder in (nxt, live):
+        if (folder / RUNNING_MARK).exists():
+            return folder, True
+    if has_detailed_map(survey):
+        drop_photo_copies(live)  # left by a failed re-run in odm/ (older AgroTwin); nothing reads them
+        folder = nxt
+    else:
+        folder = live
+    clean_run_folder(folder)
+    return folder, False
+
+
+def clean_run_folder(folder: Path) -> None:
+    """Everything ODM made goes; the photo copies, the farmer's GCP list and the log stay."""
+    if not folder.exists():
+        return
+    for p in folder.iterdir():
+        if p.name in _KEEP_ON_CLEAN:
+            continue
+        if p.is_dir():
+            shutil.rmtree(p)
+        else:
+            p.unlink()
+
+
+def promote_run(survey_id: str, folder: Path) -> Path:
+    """A run that ODM finished in odm-next/ becomes the project: odm/ moves to
+    odm-old/ (removed by drop_old_run once the new run is imported)."""
+    live = project_dir(survey_id)
+    if folder == live:
+        return live
+    old = live.with_name("odm-old")
+    shutil.rmtree(old, ignore_errors=True)
+    if live.exists():
+        live.rename(old)
+    folder.rename(live)
+    return live
+
+
+def drop_old_run(survey_id: str) -> None:
+    shutil.rmtree(project_dir(survey_id).with_name("odm-old"), ignore_errors=True)
 
 
 def has_detailed_map(survey: models.Survey) -> bool:
@@ -199,11 +265,11 @@ def farmer_gcp_list(survey: models.Survey) -> Path | None:
     return path if meta.get("format") == "odm" and meta.get("rtk") and path.exists() else None
 
 
-def prepare(survey: models.Survey) -> tuple[Path, list[models.SurveyImage]]:
-    """The project folder with copies of the photos in images/, their EXIF
-    MakerNote hidden from ODM (copy_for_odm); the survey's own photos are
-    never changed."""
-    project = project_dir(survey.id)
+def prepare(survey: models.Survey, project: Path | None = None) -> tuple[Path, list[models.SurveyImage]]:
+    """The run's folder (run_folder; project_dir by default) with copies of
+    the photos in images/, their EXIF MakerNote hidden from ODM
+    (copy_for_odm); the survey's own photos are never changed."""
+    project = project or project_dir(survey.id)
     images_dir = project / "images"
     images_dir.mkdir(parents=True, exist_ok=True)
     chosen = photos(survey)
@@ -346,9 +412,14 @@ def run(survey: models.Survey, project: Path, args: list[str], on_stage: Callabl
     stage_keys = [k for k, _ in STAGES]
     tail: list[str] = []
     deadline = time.monotonic() + settings.odm_timeout_hours * 3600
-    with log_path.open("a") as out:
+    # line-buffered: the log is live while ODM runs. UTF-8 with replacement:
+    # ODM's output must not stop a run over one odd byte (Windows would
+    # otherwise decode it in its ANSI code page)
+    with log_path.open("a", encoding="utf-8", buffering=1) as out:
         out.write(f"\n==== {time.strftime('%Y-%m-%d %H:%M:%S')} {' '.join(cmd)}\n")
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        (project / RUNNING_MARK).write_text(time.strftime("%Y-%m-%d %H:%M:%S"))
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+                                encoding="utf-8", errors="replace")
         try:
             for line in proc.stdout:  # type: ignore[union-attr]
                 out.write(line)
@@ -366,6 +437,8 @@ def run(survey: models.Survey, project: Path, args: list[str], on_stage: Callabl
                 _stop(survey.id)
                 proc.kill()
             _give_back(project)
+            # ODM has ended, however it went: the next run starts clean (run_folder)
+            (project / RUNNING_MARK).unlink(missing_ok=True)
     if code != 0:
         text = "\n".join(tail)
         if code == 125:  # docker itself failed: no image, no daemon, a bad option
@@ -469,7 +542,7 @@ def import_run(db: Session, survey: models.Survey, odm: Path | None = None, *, t
     db.commit()  # the mesh and point-cloud tiling below takes minutes: don't hold the write lock
     ground_h = _ground_h(rasters["dtm"], survey.field) if rasters["dtm"].exists() else None
     log.info("odm: ground height in ODM datum: %s", ground_h)
-    mesh_ts = PUBLIC_MODELS / survey.id / "odm-model" / "tileset.json"
+    mesh_ts = settings.field_files_dir / "models" / survey.id / "odm-model" / "tileset.json"
     if mesh and (odm / "odm_texturing" / "odm_textured_model_geo.obj").exists():
         from scripts.tile_mesh import build as tile_mesh
 

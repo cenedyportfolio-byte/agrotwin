@@ -6,9 +6,9 @@ source raster is. A tile pyramid keeps the raster's native resolution at the
 deepest zoom level and serves only the 256x256 tiles the view needs, so the
 browser never decodes more than a few megapixels at once.
 
-Layout (served as static files by Next.js, no tile server process):
-    frontend/public/tiles/<survey_id>/<layer>/{z}/{x}/{y}.<webp|png>
-    frontend/public/tiles/<survey_id>/<layer>/tilemeta.json
+Layout (settings.field_files_dir; served as plain files at /tiles/..., no tile server process):
+    <field files>/tiles/<survey_id>/<layer>/{z}/{x}/{y}.<webp|png>
+    <field files>/tiles/<survey_id>/<layer>/tilemeta.json
 
 Deepest zoom is chosen from the raster's ground sample distance so the last
 level is at (or slightly finer than) native resolution; coarser levels are
@@ -39,7 +39,7 @@ from PIL import Image
 from app.config import settings
 from app.services import gpu, progress
 from app.services import orthomosaic_service as ortho
-from app.services.asset_sources import source_rank
+from app.services.asset_sources import QUICK, source_rank
 
 log = logging.getLogger(__name__)
 
@@ -344,18 +344,46 @@ def fill_blank_tiles(out_dir: Path, west, south, east, north, zmin: int, zmax: i
     return len(missing)
 
 
-def public_tiles_dir(survey_id: str, layer: str) -> Path:
-    return settings.public_tiles_dir / survey_id / layer
+# The photo map keeps the quick map's tiles beside the detailed map's, for the
+# viewer's Quick / Detailed switch; every other layer keeps only its best source's.
+KEEP_QUICK = {"orthomosaic"}
 
 
-def tiles_url(survey_id: str, layer: str) -> str:
-    return f"/tiles/{survey_id}/{layer}"
+def _quick_slot(layer: str, source: str | None) -> bool:
+    """Tiles of a kept quick map: their own folder and asset, beside the layer's best."""
+    return layer in KEEP_QUICK and source == QUICK
+
+
+def survey_tiles_dir(survey_id: str, layer: str, source: str | None = None) -> Path:
+    """<field files>/tiles/<survey>/<layer>; a kept quick map's: <layer>-quick."""
+    return settings.field_files_dir / "tiles" / survey_id / (f"{layer}-quick" if _quick_slot(layer, source) else layer)
+
+
+def _quick_tiles_current(survey, layer: str, src) -> bool:
+    """The kept quick map's tiles are in their own folder, at least as new as its raster."""
+    xyz = next((a for a in survey.assets if a.asset_type == layer and a.format == "xyz" and a.source == QUICK), None)
+    if xyz is None or xyz.path.resolve() != survey_tiles_dir(survey.id, layer, QUICK).resolve():
+        return False  # none, or in the shared folder (before the switch): the detailed map's tiles replace those
+    meta = xyz.path / "tilemeta.json"
+    return meta.exists() and meta.stat().st_mtime >= src.path.stat().st_mtime
+
+
+def _drop_unused_folders(survey, layer: str) -> None:
+    """Removes the layer's tile folders no asset points at any more (the quick
+    map's tiles from before they had their own folder)."""
+    used = {a.path.resolve() for a in survey.assets if a.asset_type == layer and a.format == "xyz"}
+    for source in (None, QUICK):
+        folder = survey_tiles_dir(survey.id, layer, source)
+        if folder.is_dir() and folder.resolve() not in used:
+            shutil.rmtree(folder, ignore_errors=True)
 
 
 def build_survey_tiles(db, survey, layers: tuple[str, ...] = ("orthomosaic", "ndvi", "ndre", "gndvi", "dsm"),
                        max_zoom: int | None = None) -> list:
     """Tiles each of the survey's GeoTIFF rasters and registers an "xyz" asset
-    next to the source raster asset (same asset_type, format="xyz")."""
+    next to the source raster asset (same asset_type, format="xyz", same
+    source): the best source's, and for the photo map also the quick map's
+    when a better one exists (built once, again only when the quick map is redone)."""
     import rasterio
 
     from app import models
@@ -364,8 +392,13 @@ def build_survey_tiles(db, survey, layers: tuple[str, ...] = ("orthomosaic", "nd
     for layer in layers:
         cands = [a for a in survey.assets if a.asset_type == layer and (a.format or "").lower() in ("tif", "tiff")
                  and a.path.exists()]
-        if cands:
-            todo.append((layer, min(cands, key=lambda a: source_rank(a.source))))
+        if not cands:
+            continue
+        best = min(cands, key=lambda a: source_rank(a.source))
+        todo.append((layer, best))
+        quick = next((a for a in cands if a.source == QUICK), None)
+        if quick is not None and quick is not best and layer in KEEP_QUICK and not _quick_tiles_current(survey, layer, quick):
+            todo.append((layer, quick))
     # each layer's share of the progress bar: its pixels (the photo map is most of them)
     sizes = []
     for _, src in todo:
@@ -375,11 +408,15 @@ def build_survey_tiles(db, survey, layers: tuple[str, ...] = ("orthomosaic", "nd
 
     created = []
     for (layer, src), size in zip(todo, sizes):
-        out_dir = public_tiles_dir(survey.id, layer)
-        with progress.part(before / total, (before + size) / total, f"Drawing the map for the viewer ({LAYER_NAMES.get(layer, layer.replace('_', ' '))})"):
+        quick = _quick_slot(layer, src.source)
+        out_dir = survey_tiles_dir(survey.id, layer, src.source)
+        name = ("quick " if quick else "") + LAYER_NAMES.get(layer, layer.replace("_", " "))
+        with progress.part(before / total, (before + size) / total, f"Drawing the map for the viewer ({name})"):
             meta = build_xyz_tiles(src.path, out_dir, layer, max_zoom=max_zoom)
         before += size
-        for old in [a for a in survey.assets if a.asset_type == layer and a.format == "xyz"]:
+        # replaced: the same slot's tiles, and any whose folder was just rewritten
+        for old in [a for a in survey.assets if a.asset_type == layer and a.format == "xyz"
+                    and (_quick_slot(layer, a.source) == quick or a.path.resolve() == out_dir.resolve())]:
             db.delete(old)
         db.flush()
         asset = models.SurveyAsset(
@@ -389,6 +426,7 @@ def build_survey_tiles(db, survey, layers: tuple[str, ...] = ("orthomosaic", "nd
         db.add(asset)
         created.append(asset)
         db.commit()  # don't hold SQLite's write lock while the next layer is tiled
-        log.info("registered xyz asset %s (z%d..%d)", layer, meta["minzoom"], meta["maxzoom"])
+        _drop_unused_folders(survey, layer)
+        log.info("registered xyz asset %s%s (z%d..%d)", layer, " (quick)" if quick else "", meta["minzoom"], meta["maxzoom"])
     db.flush()
     return created

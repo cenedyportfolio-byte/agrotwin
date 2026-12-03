@@ -1,6 +1,6 @@
 """Tiles the OpenDroneMap dense point cloud (LAZ, tens of millions of RGB
 points) into a small coloured 3D Tileset for the viewer's Point Cloud layer
-(frontend/public/models/<survey_id>/odm-points/). The tiling itself is
+(<field files>/models/<survey_id>/odm-points/). The tiling itself is
 app.services.pointcloud_service, shared with manual LAS/LAZ imports.
 
 Run (agrotwin venv, from backend/):
@@ -15,11 +15,9 @@ from pathlib import Path
 logging.basicConfig(level=logging.INFO, format="  %(message)s")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.config import AGROTWIN_ROOT, settings  # noqa: E402
+from app.config import settings  # noqa: E402
 from app.services.pointcloud_service import load_las, tile_points  # noqa: E402
 from scripts.tile_mesh import read_utm_offset  # noqa: E402
-
-PUBLIC_MODELS = AGROTWIN_ROOT / "frontend" / "public" / "models"
 
 
 def build(survey_id: str, max_points: int, ground_h: float | None):
@@ -28,7 +26,7 @@ def build(survey_id: str, max_points: int, ground_h: float | None):
     epsg, _, _ = read_utm_offset(odm / "odm_georeferencing" / "odm_georeferencing_model_geo.txt")
     xyz, rgb, n = load_las(laz, max_points)
     logging.info("points: kept %d of %d", len(xyz), n)
-    tileset, _ = tile_points(xyz, rgb, f"EPSG:{epsg}", PUBLIC_MODELS / survey_id / "odm-points", ground_h)
+    tileset, _ = tile_points(xyz, rgb, f"EPSG:{epsg}", settings.field_files_dir / "models" / survey_id / "odm-points", ground_h)
     return tileset
 
 

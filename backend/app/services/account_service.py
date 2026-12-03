@@ -18,9 +18,10 @@ from sqlalchemy.orm import Session
 from app import auth, models
 from app.config import AGROTWIN_ROOT, settings
 from app.services import boundary_file_service, processing_service
+from app.services.storage_service import FIELD_FOLDERS
 from app.services.survey_service import delete_survey_files
 
-PUBLIC = AGROTWIN_ROOT / "frontend" / "public"
+PUBLIC = AGROTWIN_ROOT / "frontend" / "public"  # where the field files were kept before
 
 
 class CannotDelete(Exception):
@@ -32,9 +33,10 @@ def owned_surveys(user: models.User) -> list[models.Survey]:
 
 
 def _generated(survey_id: str) -> list[Path]:
-    """Files made for a flight outside its own folder: map tiles, 3D models, splats."""
-    return [settings.public_tiles_dir / survey_id, PUBLIC / "models" / survey_id, PUBLIC / "splats" / survey_id,
-            settings.data_dir / "splats" / survey_id]
+    """Files made for a flight outside its own folder: map tiles, 3D models,
+    splats (also where they were kept before, on a machine not moved yet)."""
+    return [root / folder / survey_id for root in (settings.field_files_dir, PUBLIC) for folder in FIELD_FOLDERS] + [
+        settings.data_dir / "splats" / survey_id]
 
 
 def check(db: Session, user: models.User) -> None:

@@ -128,13 +128,21 @@ def test_run_progress_and_failures(db):
     odm_service.shutil.which = lambda _: "/usr/bin/docker"
     odm_service._give_back = lambda _p: None
     try:
-        seen = []
-        odm_service.subprocess.Popen = _fake_docker(
+        seen, marked = [], []
+        inner = _fake_docker(
             ["[INFO] Running dataset stage", "[INFO] Running opensfm stage", "noise", "[INFO] Running odm_orthophoto stage"],
             0, make_ortho=project)
+
+        def popen(cmd, **kwargs):
+            marked.append((project / odm_service.RUNNING_MARK).exists())
+            return inner(cmd, **kwargs)
+
+        odm_service.subprocess.Popen = popen
         odm_service.run(survey, project, args, lambda i, n, words: seen.append((i, n, words)))
         assert [s[0] for s in seen] == [1, 4, 11] and seen[1][2] == "matching the photos" and seen[0][1] == 13
         assert "Running opensfm stage" in (project / "agrotwin_odm.log").read_text()
+        # marked while ODM ran, gone once it ended: the next run starts clean rather than resuming
+        assert marked == [True] and not (project / odm_service.RUNNING_MARK).exists()
 
         (project / "odm_orthophoto" / "odm_orthophoto.tif").unlink()
         odm_service.subprocess.Popen = _fake_docker(["[ERROR] No reconstructions available"], 1)
@@ -143,6 +151,7 @@ def test_run_progress_and_failures(db):
             raise AssertionError("should fail")
         except processing_service.FlightProblem as exc:
             assert "overlap" in str(exc) and "No reconstructions" in exc.detail
+        assert not (project / odm_service.RUNNING_MARK).exists()  # a failed run is not resumed either
 
         odm_service.subprocess.Popen = _fake_docker(["docker: Error response from daemon"], 125)
         try:
@@ -159,6 +168,60 @@ def test_run_progress_and_failures(db):
             assert "without an orthophoto" in str(exc)
     finally:
         odm_service.subprocess.Popen, odm_service.shutil.which, odm_service._give_back = real_popen, real_which, real_give
+
+
+def test_rerun_starts_clean_next_to_the_current_map(db):
+    """ODM resumes only a run that was cut off. A run that ended (finished or
+    failed) is started again from scratch - ODM resuming a finished,
+    disk-optimised run failed at the dense step - and next to an imported
+    detailed map, which stays whole until the new run has been made."""
+    survey = _survey(db)
+    live, nxt, old = odm_service.project_dir(survey.id), odm_service.next_dir(survey.id), None
+
+    # no project yet, then one whose run ended: ODM's leftovers go, photo copies and log stay
+    assert odm_service.run_folder(survey) == (live, False)
+    project, _ = odm_service.prepare(survey, live)
+    (project / "opensfm").mkdir()
+    (project / "opensfm" / "reconstruction.json").write_text("{}")
+    (project / "cameras.json").write_text("{}")
+    (project / "agrotwin_odm.log").write_text("earlier run")
+    assert odm_service.run_folder(survey) == (live, False)
+    assert sorted(p.name for p in live.iterdir()) == ["agrotwin_odm.log", "images"]
+
+    # cut off mid-run (the API restarted): the mark is still there, so ODM resumes it
+    (live / "opensfm").mkdir()
+    (live / odm_service.RUNNING_MARK).write_text("x")
+    assert odm_service.run_folder(survey) == (live, True) and (live / "opensfm").exists()
+    (live / odm_service.RUNNING_MARK).unlink()
+
+    # a detailed map is imported from odm/: a new run works in odm-next/, odm/ is left alone
+    (live / "odm_orthophoto").mkdir()
+    (live / "odm_orthophoto" / "odm_orthophoto.tif").write_bytes(b"old")
+    db.add(models.SurveyAsset(survey_id=survey.id, asset_type="orthomosaic", file_path=str(_TMP / "o.tif"),
+                              format="tif", source=odm_service.SOURCE))
+    db.commit()
+    db.refresh(survey)
+    folder, resume = odm_service.run_folder(survey)
+    assert (folder, resume) == (nxt, False)
+    assert (live / "odm_orthophoto" / "odm_orthophoto.tif").read_bytes() == b"old" and (live / "opensfm").exists()
+    assert not (live / "images").exists()  # odm/'s photo copies: nothing reads them after an import
+    project, chosen = odm_service.prepare(survey, folder)
+    assert project == nxt and len(list((nxt / "images").iterdir())) == len(chosen)
+    (nxt / "odm_orthophoto").mkdir()
+    (nxt / "odm_orthophoto" / "odm_orthophoto.tif").write_bytes(b"new")
+
+    # interrupted there: resumed there
+    (nxt / odm_service.RUNNING_MARK).write_text("x")
+    assert odm_service.run_folder(survey) == (nxt, True)
+    (nxt / odm_service.RUNNING_MARK).unlink()
+
+    # made: odm-next/ becomes odm/, the old run waits in odm-old/ until the new one is imported
+    assert odm_service.promote_run(survey.id, nxt) == live and not nxt.exists()
+    old = live.with_name("odm-old")
+    assert (live / "odm_orthophoto" / "odm_orthophoto.tif").read_bytes() == b"new"
+    assert (old / "odm_orthophoto" / "odm_orthophoto.tif").read_bytes() == b"old"
+    odm_service.drop_old_run(survey.id)
+    assert not old.exists() and odm_service.promote_run(survey.id, live) == live
 
 
 def test_automatic_switch(db):
@@ -336,6 +399,7 @@ def main():
     try:
         test_photos_args_and_project(db)
         test_wants_detailed_map(db)
+        test_rerun_starts_clean_next_to_the_current_map(db)
         test_automatic_switch(db)
         test_photo_copies_hide_maker_note()
         test_odm_runs_features_on_the_gpu()

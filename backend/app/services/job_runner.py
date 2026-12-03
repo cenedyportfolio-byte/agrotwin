@@ -116,8 +116,14 @@ def _run(job_id: str, pipeline: Pipeline, queue: str = "quick") -> None:
             if isinstance(exc, processing_service.FlightProblem):
                 processing_service.mark_failed(db, job, str(exc), exc.detail)
             else:
-                plain = (processing_service.DETAILED_FAILURE if processing_service.is_detailed(job)
-                         else processing_service.UNEXPECTED_FAILURE)
+                from app.services import odm_service
+
+                if not processing_service.is_detailed(job):
+                    plain = processing_service.UNEXPECTED_FAILURE
+                elif odm_service.has_detailed_map(job.survey):  # a re-run: the current one is untouched
+                    plain = processing_service.DETAILED_REDO_FAILURE
+                else:
+                    plain = processing_service.DETAILED_FAILURE
                 processing_service.mark_failed(db, job, plain, f"{type(exc).__name__}: {exc}")
             if processing_service.is_full_pipeline(job):
                 job.survey.status = "FAILED"

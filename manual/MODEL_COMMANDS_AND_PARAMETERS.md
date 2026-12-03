@@ -184,7 +184,7 @@ Converts a trained Gaussian Splat PLY into an SPZ-compressed GLB tile conformant
 ```bash
 python -m scripts.tile_splats_spz \
   --ply data/surveys/cb0880056259/splats/iteration_30000.ply \
-  --out-dir frontend/public/models/cb0880056259/splat-spz \
+  --out-dir data/field-files/models/cb0880056259/splat-spz \
   --lon0 -86.84521 \
   --lat0 40.42891 \
   --h0 215.3 \
@@ -241,7 +241,7 @@ python -m scripts.tile_points --survey <survey_id> --max-points 5000000
 
 ## 9. Deep Tile Pyramid Builder: `scripts/build_tiles.py`
 
-Generates deep WebP XYZ raster pyramids into `frontend/public/tiles/<survey>/<layer>/` for fast zoomable display in CesiumJS down to Zoom Level 24.
+Generates deep WebP XYZ raster pyramids into `data/field-files/tiles/<survey>/<layer>/` for fast zoomable display in CesiumJS down to Zoom Level 24.
 
 ### Execution Command
 ```bash

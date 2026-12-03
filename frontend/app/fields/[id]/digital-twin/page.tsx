@@ -14,7 +14,7 @@ import { DetectionPanel } from "@/components/cesium/DetectionPanel";
 import { GcpPanel } from "@/components/cesium/GcpPanel";
 import { MethodBadge, MockDataBadge } from "@/components/dashboard/StatusPill";
 import { groupFrames } from "@/lib/frames";
-import { selectViewerAssets } from "@/lib/surveyAssets";
+import { QUICK, selectViewerAssets } from "@/lib/surveyAssets";
 import { isWeedZone } from "@/lib/types";
 import { formatArea, HEALTH_EXPLAINER, pct } from "@/lib/farm";
 import type { CursorPosition } from "@/components/cesium/CesiumViewer";
@@ -105,6 +105,7 @@ export default function DigitalTwinPage({ params }: { params: Promise<{ id: stri
   const setSelectedDetectionId = useDigitalTwinStore((s) => s.setSelectedDetectionId);
   const mode = useDigitalTwinStore((s) => s.mode);
   const advanced = useDigitalTwinStore((s) => s.advanced);
+  const mapVersion = useDigitalTwinStore((s) => s.mapVersion);
 
   // Native host (the AgroTwin mobile app's WebView). No-ops in a plain browser tab.
   const embedded = useIsEmbedded();
@@ -195,6 +196,10 @@ export default function DigitalTwinPage({ params }: { params: Promise<{ id: stri
     () => selectViewerAssets(assets, (assetId) => api.assetPreviewUrl(surveyId as string, assetId)),
     [assets, surveyId]
   );
+  // the Layers panel's Quick / Detailed switch, when the flight has both photo maps
+  const showQuick = mapVersion === "quick" && !!viewerAssets.orthomosaicQuick;
+  const photoMap = showQuick ? viewerAssets.orthomosaicQuick : viewerAssets.orthomosaic;
+  const photoMapSource = showQuick ? QUICK : viewerAssets.orthomosaicSource;
 
   if (fieldMissing) {
     return (
@@ -213,7 +218,7 @@ export default function DigitalTwinPage({ params }: { params: Promise<{ id: stri
         centerLon={field?.center_lon ?? null}
         images={frameAnchors}
         detections={detections}
-        orthomosaic={viewerAssets.orthomosaic}
+        orthomosaic={photoMap}
         ndvi={viewerAssets.ndvi}
         ndre={viewerAssets.ndre}
         gndvi={viewerAssets.gndvi}
@@ -306,7 +311,8 @@ export default function DigitalTwinPage({ params }: { params: Promise<{ id: stri
           hasBands={!!(viewerAssets.bandGreen && viewerAssets.bandRed && viewerAssets.bandRedEdge && viewerAssets.bandNir)}
           hasFalseColor={!!viewerAssets.falseColor}
           hasAlignmentCheck={!!viewerAssets.alignmentCheck}
-          orthomosaicSource={viewerAssets.orthomosaicSource}
+          orthomosaicSource={photoMapSource}
+          hasQuickMap={!!viewerAssets.orthomosaicQuick}
           indexSource={viewerAssets.indexSource}
         />
       </div>
@@ -422,9 +428,9 @@ export default function DigitalTwinPage({ params }: { params: Promise<{ id: stri
             </span>
           )}
           <span className="hidden sm:inline">
-            {viewerAssets.orthomosaicSource && (
+            {photoMapSource && (
               <span title="The quick map places each photo by its GPS position; the detailed map is rebuilt in 3D from all of them and lines up to the inch">
-                {viewerAssets.orthomosaicSource === "direct_georeferencing" ? "Quick map" : "Detailed map"} ·{" "}
+                {photoMapSource === QUICK ? "Quick map" : "Detailed map"} ·{" "}
               </span>
             )}
             {images ? `${frameAnchors.length} photos` : ""} {field?.area_hectares != null && `· ${formatArea(field.area_hectares)}`}

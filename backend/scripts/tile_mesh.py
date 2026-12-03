@@ -37,9 +37,8 @@ import numpy as np
 logging.basicConfig(level=logging.INFO, format="  %(message)s")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.config import AGROTWIN_ROOT, settings  # noqa: E402
+from app.config import settings  # noqa: E402
 
-PUBLIC_MODELS = AGROTWIN_ROOT / "frontend" / "public" / "models"
 A, F = 6378137.0, 1 / 298.257223563
 E2 = F * (2 - F)
 
@@ -217,7 +216,7 @@ def box_volume(pos_enu: np.ndarray):
 
 def build(survey_id: str, depth: int, tex_px: int, draco: bool, ground_h: float | None = None):
     odm = settings.surveys_dir / survey_id / "odm"
-    out_dir = PUBLIC_MODELS / survey_id / "odm-model"
+    out_dir = settings.field_files_dir / "models" / survey_id / "odm-model"
     epsg, ox, oy = read_utm_offset(odm / "odm_georeferencing" / "odm_georeferencing_model_geo.txt")
     verts, faces = read_obj(odm / "odm_texturing" / "odm_textured_model_geo.obj")
     logging.info("mesh: %d vertices, %d faces (UTM %d, offset %.0f %.0f)", len(verts), len(faces), epsg, ox, oy)

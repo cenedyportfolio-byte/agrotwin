@@ -176,7 +176,7 @@ python -m scripts.build_dense --survey cb0880056259 --voxel 0.02 --dsm-gsd 0.02
 
 ## 5. Tile Pyramid Building Commands
 
-Generates deep XYZ tile pyramids (WebP format) into `frontend/public/tiles/<survey>/<layer>/` for smooth CesiumJS viewing:
+Generates deep XYZ tile pyramids (WebP format) into `data/field-files/tiles/<survey>/<layer>/` for smooth CesiumJS viewing:
 
 ```bash
 # Build XYZ tile pyramids down to Zoom Level 24 for all map layers

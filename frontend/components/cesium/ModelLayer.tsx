@@ -21,7 +21,7 @@ export interface ModelLayerProps {
 
 /** Loads a photogrammetry product as a 3D Tileset — the OpenDroneMap reality
  * mesh / dense cloud (import_odm.py) or the terrain mesh / point cloud from
- * build_dense.py, all under frontend/public/models/<survey_id>/. Local
+ * build_dense.py, all under data/field-files/models/<survey_id>/. Local
  * files, no Cesium Ion. Removed again when hidden. */
 export function ModelLayer({
   viewer,

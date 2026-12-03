@@ -80,6 +80,18 @@ export default function SurveyDetailPage({ params }: { params: Promise<{ id: str
   const showJob = !!job && (busy || job.status === "FAILED" || (survey?.status !== "COMPLETED" && job.status !== "COMPLETED"));
   const mutationError = [process, recompute, rebuildMosaic, detailed, remove].find((m) => m.isError)?.error as Error | undefined;
   const detailedJob = !!job && job.steps[0]?.key === "odm_prepare";
+  // making the detailed map again replaces the current one (kept until the new one is made): ask first
+  const hasDetailedMap = !!availability?.detailed_map;
+  const makeDetailed = () => {
+    if (
+      hasDetailedMap &&
+      !window.confirm(
+        "This flight already has a detailed map. Make it again? It takes an hour or more; the current detailed map stays until the new one is ready.",
+      )
+    )
+      return;
+    detailed.mutate();
+  };
 
   if (surveyMissing) {
     return (
@@ -146,9 +158,13 @@ export default function SurveyDetailPage({ params }: { params: Promise<{ id: str
                   variant="outline"
                   size="sm"
                   className="sm:h-10 sm:px-4 sm:py-2 text-xs sm:text-sm"
-                  onClick={() => detailed.mutate()}
+                  onClick={makeDetailed}
                   disabled={busy || detailed.isPending}
-                  title="Run OpenDroneMap on this flight's RGB photos and replace the quick map with its results (background job, hours)"
+                  title={
+                    hasDetailedMap
+                      ? "Make the detailed map again with OpenDroneMap (background job, an hour or more; the current one stays until then)"
+                      : "Run OpenDroneMap on this flight's RGB photos and replace the quick map with its results (background job, an hour or more)"
+                  }
                 >
                   {detailed.isPending ? <Loader2 className="animate-spin" size={15} /> : <Globe2 size={15} />}
                   <span>Detailed Map</span>
@@ -185,7 +201,9 @@ export default function SurveyDetailPage({ params }: { params: Promise<{ id: str
             job={job}
             title={
               detailedJob
-                ? "Making the detailed map — usually a few hours; the quick map stays until then"
+                ? hasDetailedMap
+                  ? "Making the detailed map again — an hour or more; the current one stays until then"
+                  : "Making the detailed map — an hour or more; the quick map stays until then"
                 : job.steps[0]?.key === "gcp_align"
                   ? "Lining the map up with your surveyed points"
                   : job.steps.length > 2
@@ -196,7 +214,7 @@ export default function SurveyDetailPage({ params }: { params: Promise<{ id: str
             }
             action={
               detailedJob ? (
-                <Button size="sm" variant="outline" onClick={() => detailed.mutate()} disabled={detailed.isPending}>
+                <Button size="sm" variant="outline" onClick={makeDetailed} disabled={detailed.isPending}>
                   <Play size={14} /> Try again
                 </Button>
               ) : job.steps.length > 2 ? (

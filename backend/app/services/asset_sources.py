@@ -15,5 +15,8 @@ SOURCE_RANK = {
 }
 
 
+QUICK = "direct_georeferencing"  # the quick map: each photo placed by its GPS on flat ground
+
+
 def source_rank(source: str) -> int:
     return SOURCE_RANK.get(source, 2)

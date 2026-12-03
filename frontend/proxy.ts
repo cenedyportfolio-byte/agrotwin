@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 
-/** Sign-in gate in front of the pages and the field data served from public/
- * (map tiles, splats, 3D models). Only an optimistic check — is there a
+/** Sign-in gate in front of the pages and the field data (map tiles, splats,
+ * 3D models: lib/server/fieldFiles). Only an optimistic check — is there a
  * session cookie at all — so a signed-out visitor goes to the sign-in page
  * instead of an empty dashboard; the backend checks the session and what the
  * user may see on every /api request. The front door (/) is open: it shows

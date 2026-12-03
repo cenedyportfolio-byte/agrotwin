@@ -207,20 +207,22 @@ class SurveyAsset(Base):
 
     @property
     def public_url(self) -> str | None:
-        """URL the viewer loads this asset from: files under frontend/public are
-        served statically by Next.js (tile pyramids, generated 3D Tilesets);
-        manual imports are served by the API from their import folder. None
-        for files only the backend reads."""
+        """URL the viewer loads this asset from: the field files (tile
+        pyramids, generated 3D Tilesets: settings.field_files_dir, or
+        frontend/public on a machine that has not moved them yet) at
+        /tiles/..., /models/..., /splats/...; manual imports are served by the
+        API from their import folder. None for files only the backend reads."""
         from urllib.parse import quote
 
-        from app.config import AGROTWIN_ROOT
+        from app.config import AGROTWIN_ROOT, settings
         from app.services.storage_service import asset_import_dir
 
         path = self.path.resolve()
-        try:
-            return "/" + path.relative_to((AGROTWIN_ROOT / "frontend" / "public").resolve()).as_posix()
-        except ValueError:
-            pass
+        for root in (settings.field_files_dir, AGROTWIN_ROOT / "frontend" / "public"):
+            try:
+                return "/" + path.relative_to(root.resolve()).as_posix()
+            except ValueError:
+                pass
         try:
             rel = path.relative_to(asset_import_dir(self.survey_id, self.id).resolve())
         except ValueError:

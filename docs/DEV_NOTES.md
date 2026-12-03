@@ -60,6 +60,44 @@ external drive and are referenced by absolute path — nothing is duplicated.
 This matches the precedent already set by the `CesiumSplatData` project
 (same machine, same issue, documented in its own README).
 
+## Map files live in `data/field-files`, not `frontend/public` (2026-12-03)
+
+A flight's map tiles (200,000+ files), 3D models and splats are written to
+`data/field-files/{tiles,models,splats}/<survey_id>/` (`settings.field_files_dir`,
+which follows `AGROTWIN_DATA_DIR`; `AGROTWIN_FIELD_FILES_DIR` moves just them).
+The web app serves them at `/tiles/`, `/models/`, `/splats/` through
+`frontend/lib/server/fieldFiles.ts`, after the API's `/api/auth/file-access`
+says the user may see that flight. nginx does the same on the server.
+
+They used to be in `frontend/public`. On the exFAT drive, every tool that
+walks that folder file by file took minutes:
+
+- `next start` lists all of `public/` before it answers its first request.
+  The app printed "Ready" and then answered nothing for 2+ minutes. Files
+  made after the start were not served until a restart either.
+- Tailwind's automatic source scan ignores the parent `.gitignore`. It ran
+  for 8 minutes, then the postcss worker crashed. `app/globals.css` now has
+  `@import "tailwindcss" source(none)` plus `@source` lines for `app`,
+  `components` and `lib`.
+- `next build`'s "Running TypeScript" step took 2.5+ minutes, almost all of
+  it kernel time listing the tiles. `tsconfig.json` now has
+  `"exclude": ["node_modules", "public"]`, and the step takes about 4 s.
+
+`scripts.relocate_paths`, which every start script runs, moves an older
+checkout's files out of `public/` once and rewrites the stored paths.
+`storage_service.resolve_path`, `SurveyAsset.public_url` and `fieldFiles.ts`
+still look in `public/` second, for a machine that hasn't moved them yet.
+Keep `public/` to the app's own static files (Cesium, landing pictures, icons).
+
+The photo map keeps the quick map's tiles beside the detailed map's, so the
+viewer's Layers panel can switch between **Quick** and **Detailed**: the
+quick ones are in `tiles/<survey>/orthomosaic-quick`, the best map's in
+`tiles/<survey>/orthomosaic` (`tile_service.KEEP_QUICK`). They're built once
+and rebuilt only when the quick map is redone. An older checkout tiled both
+into `orthomosaic`, so the detailed map overwrote the quick tiles; the next
+tiling run rebuilds them in their own folder. Every other layer keeps only
+its best source's tiles.
+
 ## GPU vs CPU: where each processing stage runs (2026-09-24)
 
 Machine: RTX 4060 Ti 16 GB, i5-13600K (14 cores / 20 threads), survey data
@@ -234,3 +272,14 @@ showed:
 `setup.ps1` / `setup.sh` run `python -m scripts.odm_ready`: the same Docker +
 GPU check the API makes before switching detailed maps on, then a one-time
 `docker pull` of the ODM image (~9 GB).
+
+Making a finished detailed map again (2026-12-03): ODM resumes a project
+by skipping each stage whose outputs exist, and `--optimize-disk-space` has
+deleted what the later stages read (the undistorted photos), so a re-run in
+the same folder stopped at the dense step ("failed reloading image" for every
+photo; ODM's own message blames "strange values in the reconstruction").
+`odm_service.run_folder` now resumes only a run that was cut off (the
+`.agrotwin-odm-running` mark exists only while ODM runs) and otherwise starts
+clean; next to an imported detailed map the run works in `odm-next/`, which
+replaces `odm/` only once ODM has finished (`promote_run`), so the current
+map stays whole meanwhile. The web app asks before replacing a detailed map.

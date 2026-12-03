@@ -17,13 +17,13 @@ Dense geometry source (--source):
 
   outputs
        points   voxel-thinned point cloud -> 3D Tiles (plain POINTS glb)
-                frontend/public/models/<survey_id>/points/
+                <field files>/models/<survey_id>/points/
        dsm      digital surface model GeoTIFF (UTM, --dsm-gsd m/px): the
                 upper envelope of the dense cloud — ground + crop + trees
                 data/surveys/<survey_id>/outputs/dsm.tif  (asset type "dsm")
        mesh     2.5D terrain mesh from the DSM, textured with the RGB quick
                 mosaic (glTF baseColorTexture, unlit) -> 3D Tiles glb
-                frontend/public/models/<survey_id>/mesh/
+                <field files>/models/<survey_id>/mesh/
 
 The model frame is build_splats' glTF frame (x=E, y=U about the mean camera
 height, z=-N); ENU origin (lat0, lon0, h0) comes from geo.json. Like the
@@ -36,6 +36,7 @@ Everything is derived from the real frames — nothing is synthesised.
 import argparse
 import json
 import math
+import os
 import sqlite3
 import struct
 import sys
@@ -50,7 +51,11 @@ from tile_splats_spz import enu_to_ecef_matrix, enu_to_geodetic, lonlat_to_ecef 
 AGROTWIN = Path(__file__).resolve().parents[2]
 DB_PATH = AGROTWIN / "data" / "agrotwin.db"
 SPLATS_DIR = AGROTWIN / "data" / "splats"
-PUBLIC_MODELS = AGROTWIN / "frontend" / "public" / "models"
+# what the viewer loads (the API's settings.field_files_dir: AGROTWIN_FIELD_FILES_DIR,
+# else field-files in AGROTWIN_DATA_DIR or data/)
+FIELD_FILES = Path(os.environ.get("AGROTWIN_FIELD_FILES_DIR")
+                   or Path(os.environ.get("AGROTWIN_DATA_DIR") or AGROTWIN / "data") / "field-files")
+MODELS_DIR = FIELD_FILES / "models"
 
 
 def log(msg):
@@ -491,14 +496,14 @@ def main():
         f"{int(keep.sum())} within ±{args.band_m} m ({100 * keep.mean():.1f}%)")
     pos, col = pos[keep], col[keep]
 
-    points_dir = PUBLIC_MODELS / args.survey / "points"
+    points_dir = MODELS_DIR / args.survey / "points"
     build_points(pos, col, meta, ground_y, points_dir, args.voxel)
     dsm_path = AGROTWIN / "data" / "surveys" / args.survey / "outputs" / "dsm.tif"
     epsg = build_dsm(pos, meta, dsm_path, args.dsm_gsd)
     dtm_path = build_dtm(dsm_path, dsm_path.with_name("dtm.tif"), args.dtm_open_m)
     mesh_dir = None
     if not args.skip_mesh:
-        mesh_dir = PUBLIC_MODELS / args.survey / "mesh"
+        mesh_dir = MODELS_DIR / args.survey / "mesh"
         ortho = AGROTWIN / "data" / "surveys" / args.survey / "outputs" / "orthomosaic_quick.tif"
         # terrain is meshed from the bare-earth DTM: no tree curtains/spikes
         if build_mesh(dtm_path, ortho, meta, ground_y, mesh_dir, texture_px=args.texture_px) is None:

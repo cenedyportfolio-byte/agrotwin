@@ -155,9 +155,9 @@ Already uncommitted **before** this session (not ours): `.gitignore`,
 | `data/surveys/cb0880056259/outputs/` | ODM orthophoto (1 cm), DSM/DTM, new quick mosaic (1 cm) and NDVI/NDRE/GNDVI (5 cm). |
 | `data/surveys/cb0880056259/odm/` | ODM run outputs (without its 2.4 GB image copies). |
 | `data/splats/cb0880056259/` | SfM workspace, 1200 px training images, `exports/` (trained `splat.ply` 354 MB, `checkpoint.pt` 1 GB, check renders). `images/` (2.4 GB) are copies of the raw frames — safe to delete; rebuilt when needed. |
-| `frontend/public/tiles/cb0880056259/` | XYZ tile pyramids (orthomosaic from ODM to z24, NDVI/NDRE/GNDVI, DSM/DTM). |
-| `frontend/public/models/cb0880056259/` | 3D mesh + point cloud tilesets. |
-| `frontend/public/splats/cb0880056259/` | **New** splat model (1,495,558 splats, 39 MB SPZ, colour-fixed). |
+| `data/field-files/tiles/cb0880056259/` | XYZ tile pyramids (orthomosaic from ODM to z24, NDVI/NDRE/GNDVI, DSM/DTM). |
+| `data/field-files/models/cb0880056259/` | 3D mesh + point cloud tilesets. |
+| `data/field-files/splats/cb0880056259/` | **New** splat model (1,495,558 splats, 39 MB SPZ, colour-fixed). |
 | `Data/DJI_202606031411_012_…`, `Data/DJI_202606031442_013_…` | Raw flights (1,158 files). One truncated file was restored from the original. |
 | `D:\Development\Agro\agrotwin\` (= `/media/cdev/Personal1/Development/Agro/agrotwin` on Linux) | Older project copy with the original data; still intact. |
 

@@ -170,9 +170,16 @@ if (-not $env:AGROTWIN_OLLAMA_BASE_URL) {
   }
 }
 
-# stored absolute paths -> this checkout (no-op when nothing moved)
+# stored absolute paths -> this checkout (no-op when nothing moved). Also moves
+# map files an older version kept in frontend\public into data\field-files,
+# once, and says so on stderr: shown here, under "Continue" because Windows
+# PowerShell 5.1 turns a redirected stderr line into a terminating error.
 Push-Location "$root\backend"
-& $python -m scripts.relocate_paths 2>$null | Out-Null
+$ErrorActionPreference = "Continue"
+& $python -m scripts.relocate_paths 2>&1 | ForEach-Object {
+  if ($_ -is [System.Management.Automation.ErrorRecord]) { Write-Host $_.ToString() }
+}
+$ErrorActionPreference = "Stop"
 Pop-Location
 
 $bind = if ($Lan) { "0.0.0.0" } else { "127.0.0.1" }

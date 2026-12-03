@@ -55,6 +55,10 @@ interface DigitalTwinState extends Record<ShowKey, boolean> {
   advanced: boolean;
   toggleAdvanced: () => void;
 
+  /** Which photo map is shown when a flight has both: the detailed map (default) or the quick map. */
+  mapVersion: MapVersion;
+  setMapVersion: (version: MapVersion) => void;
+
   selectedDetectionId: string | null;
   setSelectedDetectionId: (id: string | null) => void;
 
@@ -64,6 +68,8 @@ interface DigitalTwinState extends Record<ShowKey, boolean> {
 
   toggleLayer: (key: LayerKey) => void;
 }
+
+export type MapVersion = "detailed" | "quick";
 
 export type CameraRequest = ({ kind: "home" } | { kind: "point"; lat: number; lon: number }) & { seq: number };
 
@@ -97,6 +103,9 @@ export const useDigitalTwinStore = create<DigitalTwinState>((set) => ({
 
   advanced: false,
   toggleAdvanced: () => set((s) => ({ advanced: !s.advanced })),
+
+  mapVersion: "detailed",
+  setMapVersion: (mapVersion) => set({ mapVersion }),
 
   selectedDetectionId: null,
   setSelectedDetectionId: (id) => set({ selectedDetectionId: id }),

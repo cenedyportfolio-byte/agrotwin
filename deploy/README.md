@@ -130,10 +130,10 @@ sudo nginx -t && sudo systemctl reload nginx
 ```
 
 nginx serves the map tiles and 3D files straight from
-`/opt/agrotwin/frontend/public/{tiles,models,splats}`, asking the API before
+`/srv/agrotwin/data/field-files/{tiles,models,splats}`, asking the API before
 each one whether the signed-in user may see that field — farmers never see
-each other's maps. (Those folders can be moved to the data disk and replaced
-by symlinks.)
+each other's maps. (With another `AGROTWIN_DATA_DIR`, change the three
+`alias` lines to match.)
 
 ## 8. The first admin
 
@@ -170,14 +170,26 @@ sudo -u agrotwin bash -c '
   venv/bin/pip install -r backend/requirements.txt
   cd frontend && npm ci && NEXT_PUBLIC_TERRAIN=ellipsoid npm run build
 '
-sudo systemctl restart agrotwin-api agrotwin-web
+sudo systemctl stop agrotwin-api agrotwin-web
+sudo -u agrotwin bash -c 'set -a; . /etc/agrotwin/agrotwin.env; cd /opt/agrotwin/backend; ../venv/bin/python -m scripts.relocate_paths'
+sudo systemctl start agrotwin-api agrotwin-web
 ```
+
+`relocate_paths` keeps the stored file paths current. Updating from a
+version that kept the map files under `/opt/agrotwin/frontend/public/`
+(before December 2026), it also moves them into
+`/srv/agrotwin/data/field-files/` (a copy when that is another disk: it can
+take a while, once). Then copy `deploy/nginx/agrotwin.conf` to
+`/etc/nginx/sites-available/agrotwin` again (its `alias` lines changed), redo
+the `sed` for your DNS name and `sudo nginx -t && sudo systemctl reload nginx`.
 
 ### Moving existing data from a laptop
 
-Copy the laptop's `data/` folder to `/srv/agrotwin/data`, and its
-`frontend/public/{tiles,models,splats}` folders to the same places under
-`/opt/agrotwin/frontend/public/`. Then let the database point at the new
+Copy the laptop's `data/` folder (map files included, in
+`data/field-files/`) to `/srv/agrotwin/data`. A laptop on a version before
+December 2026 still has them in `frontend/public/{tiles,models,splats}`: copy
+those to the same places under `/opt/agrotwin/frontend/public/`, and the
+command below moves them over. Then let the database point at the new
 locations and start the services:
 
 ```bash

@@ -9,6 +9,8 @@ export interface ViewerAssets {
   orthomosaic: RasterAsset | null;
   /** Source of the orthomosaic shown (photogrammetry_odm | manual_import | direct_georeferencing). */
   orthomosaicSource: string | null;
+  /** The quick map, when a detailed (or imported) one is the orthomosaic shown: the viewer's Quick / Detailed switch. */
+  orthomosaicQuick: RasterAsset | null;
   /** Source of the NDVI/NDRE/GNDVI shown (photogrammetry_gpu = band orthophotos on the ODM cameras). */
   indexSource: string | null;
   bandGreen: RasterAsset | null;
@@ -42,6 +44,8 @@ const SOURCE_RANK: Record<string, number> = {
   direct_georeferencing: 1,
 };
 const rank = (a: SurveyAsset) => SOURCE_RANK[a.source] ?? 2;
+/** The quick map: each photo placed by its GPS position on flat ground. */
+export const QUICK = "direct_georeferencing";
 
 /** Picks, per layer, which of a survey's assets the viewer should load and
  * turns them into the URL/bounds shape the Cesium layers take. */
@@ -50,15 +54,21 @@ export function selectViewerAssets(assets: SurveyAsset[] | undefined, previewUrl
   const best = (pred: (a: SurveyAsset) => boolean) => list.filter(pred).sort((a, b) => rank(a) - rank(b))[0];
   const raster = (type: string) => best((a) => a.asset_type === type && !!a.format?.match(/tiff?$/));
   // A tile pyramid (build_tiles.py) keeps zooming sharp; the flat preview is the fallback.
-  const tilesFor = (type: string) => best((a) => a.asset_type === type && a.format === "xyz")?.public_url ?? null;
+  // The raster's own (same source): the photo map keeps the quick map's tiles beside the detailed map's.
+  const tilesFor = (asset: SurveyAsset) => {
+    const xyz = (pred: (a: SurveyAsset) => boolean) => best((a) => a.asset_type === asset.asset_type && a.format === "xyz" && pred(a));
+    const own = xyz((a) => a.source === asset.source);
+    // older tiles registered under another source; never the detailed map's tiles for the quick map
+    return (own ?? (asset.source === QUICK ? undefined : xyz((a) => a.source !== QUICK)))?.public_url ?? null;
+  };
   const toRaster = (asset: SurveyAsset | undefined): RasterAsset | null => {
     if (!asset?.bounds_geojson) return null;
     const bounds = wsenFromPolygon(JSON.parse(asset.bounds_geojson));
     if (!bounds) return null;
-    return { previewUrl: previewUrl(asset.id), bounds, tilesUrl: tilesFor(asset.asset_type) };
+    return { previewUrl: previewUrl(asset.id), bounds, tilesUrl: tilesFor(asset) };
   };
 
-  // 3D Tilesets: generated under frontend/public/models/<survey>/ (import_odm.py,
+  // 3D Tilesets: generated under data/field-files/models/<survey>/ (import_odm.py,
   // build_dense.py) or served from a manual import folder by the API.
   const mesh = best((a) => (a.asset_type === "model3d" || a.asset_type === "tileset") && !!a.public_url);
   const meshKind: MeshKind =
@@ -66,10 +76,16 @@ export function selectViewerAssets(assets: SurveyAsset[] | undefined, previewUrl
   const pointCloud = best((a) => (a.asset_type === "pointcloud" || a.asset_type === "pointcloud_laz") && !!a.public_url);
 
   const ortho = raster("orthomosaic");
+  // the quick map beside a detailed one, for the Quick / Detailed switch
+  const quickOrtho =
+    ortho && ortho.source !== QUICK
+      ? list.find((a) => a.asset_type === "orthomosaic" && a.source === QUICK && !!a.format?.match(/tiff?$/))
+      : undefined;
   const ndvi = raster("ndvi");
   return {
     orthomosaic: toRaster(ortho),
     orthomosaicSource: ortho?.source ?? null,
+    orthomosaicQuick: toRaster(quickOrtho),
     indexSource: ndvi?.source ?? null,
     bandGreen: toRaster(raster("band_green")),
     bandRed: toRaster(raster("band_red")),

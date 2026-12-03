@@ -238,6 +238,7 @@ class SurveyAssetsAvailability(BaseModel):
     gnss_ppk: bool
     dsm: bool
     vector_overlays: bool = False
+    detailed_map: bool = False  # an OpenDroneMap run is imported: making it again replaces it
 
 
 class DetectionZoneOut(BaseModel):

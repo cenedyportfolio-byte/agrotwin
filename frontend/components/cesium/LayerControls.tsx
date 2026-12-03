@@ -2,7 +2,7 @@
 
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { useState, useEffect } from "react";
-import { useDigitalTwinStore } from "@/lib/digitalTwinStore";
+import { useDigitalTwinStore, type MapVersion } from "@/lib/digitalTwinStore";
 import type { MeshKind } from "@/lib/surveyAssets";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
@@ -62,8 +62,51 @@ export interface LayerControlsProps {
   hasAlignmentCheck?: boolean;
   /** Where the photo map comes from (photogrammetry_odm | manual_import | direct_georeferencing). */
   orthomosaicSource?: string | null;
+  /** The flight has the quick map beside a detailed one: show the Quick / Detailed switch. */
+  hasQuickMap?: boolean;
   /** Where the NDVI/NDRE/GNDVI come from (photogrammetry_gpu = band orthophotos on the photogrammetric cameras). */
   indexSource?: string | null;
+}
+
+const MAP_VERSIONS: { key: MapVersion; label: string; hint: string }[] = [
+  {
+    key: "detailed",
+    label: "Detailed",
+    hint: "The detailed map: rebuilt in 3D from all the photos (OpenDroneMap), each spot where it really is",
+  },
+  {
+    key: "quick",
+    label: "Quick",
+    hint: "The quick map: each photo placed by its GPS position on flat ground, ready minutes after the flight (can be metres off)",
+  },
+];
+
+/** Which photo map to show, when the flight has both: compare them on the same spot. */
+function MapVersionSwitch({ value, onChange, disabled }: { value: MapVersion; onChange: (v: MapVersion) => void; disabled?: boolean }) {
+  return (
+    <div
+      role="radiogroup"
+      aria-label="Which photo map"
+      className={`mb-1.5 ml-6 flex gap-0.5 rounded-lg border border-border bg-surface-2/60 p-0.5 ${disabled ? "opacity-50" : ""}`}
+    >
+      {MAP_VERSIONS.map(({ key, label, hint }) => (
+        <button
+          key={key}
+          type="button"
+          role="radio"
+          aria-checked={value === key}
+          title={hint}
+          disabled={disabled}
+          onClick={() => onChange(key)}
+          className={`flex-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
+            value === key ? "bg-brand text-white" : "text-muted-foreground hover:bg-surface-2 hover:text-foreground"
+          }`}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
 }
 
 const ORTHO_LABEL: Record<string, [string, string]> = {
@@ -97,6 +140,7 @@ export function LayerControls({
   hasFalseColor,
   hasAlignmentCheck,
   orthomosaicSource,
+  hasQuickMap,
   indexSource,
 }: LayerControlsProps) {
   const [open, setOpen] = useState(true);
@@ -133,6 +177,8 @@ export function LayerControls({
     showAlignmentCheck,
     mode,
     toggleLayer,
+    mapVersion,
+    setMapVersion,
   } = useDigitalTwinStore();
   const [orthoLabel, orthoHint] = ORTHO_LABEL[orthomosaicSource ?? ""] ?? [
     "Orthomosaic (quick mosaic)",
@@ -181,6 +227,9 @@ export function LayerControls({
             disabled={!hasOrthomosaic}
             hint={orthoHint}
           />
+          {hasQuickMap && hasOrthomosaic && (
+            <MapVersionSwitch value={mapVersion} onChange={setMapVersion} disabled={!showOrthomosaic} />
+          )}
           <LayerToggle
             checked={showNdvi}
             onChange={() => toggleLayer("ndvi")}

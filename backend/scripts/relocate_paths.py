@@ -4,6 +4,11 @@ disk or machine). The API also re-roots stale paths on the fly
 (storage_service.resolve_path), so this is housekeeping rather than a
 requirement — but it keeps the DB honest and makes `file_path` readable.
 
+First moves map tiles, 3D models and splats an older version left under
+frontend/public into the field-files folder (once; see
+storage_service.move_old_field_files). The start scripts run this, so every
+machine moves them by itself. Messages go to stderr.
+
 Run (from backend/):  python -m scripts.relocate_paths [--dry-run]
 """
 
@@ -15,13 +20,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app import models  # noqa: E402
 from app.database import SessionLocal, init_db  # noqa: E402
-from app.services.storage_service import resolve_path  # noqa: E402
+from app.services.storage_service import move_old_field_files, resolve_path  # noqa: E402
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
+    if not args.dry_run:
+        move_old_field_files(lambda message: print(message, file=sys.stderr, flush=True))
     init_db()
     db = SessionLocal()
     changed = missing = 0

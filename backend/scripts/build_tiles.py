@@ -1,5 +1,5 @@
 """Builds XYZ tile pyramids for a survey's rasters (orthomosaic, NDVI, NDRE,
-GNDVI, DSM) into frontend/public/tiles/<survey_id>/<layer>/ and registers
+GNDVI, DSM) into <field files>/tiles/<survey_id>/<layer>/ and registers
 them as format="xyz" assets. The viewer prefers these over the flat preview
 PNG, so zooming in stays sharp down to the raster's native resolution.
 

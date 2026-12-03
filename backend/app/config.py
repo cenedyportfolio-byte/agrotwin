@@ -53,8 +53,13 @@ class Settings(BaseSettings):
     pointclouds_dir: Path = DATA_DIR / "pointclouds"
     analysis_dir: Path = DATA_DIR / "analysis"
     tiles_dir: Path = DATA_DIR / "tiles"
-    # XYZ tile pyramids are served as static files by Next.js (/tiles/<survey>/<layer>/{z}/{x}/{y})
-    public_tiles_dir: Path = AGROTWIN_ROOT / "frontend" / "public" / "tiles"
+    # What the viewer loads as files, by flight: <dir>/tiles/<survey>/<layer>/{z}/{x}/{y}
+    # (map tile pyramids), <dir>/models/<survey>/ (3D Tilesets), <dir>/splats/<survey>/.
+    # Served at /tiles/, /models/, /splats/ by the web app (frontend/lib/server/fieldFiles)
+    # or nginx (deploy/nginx), each after the API says the user may see that flight.
+    # Not under frontend/public: Next lists every file there before it answers
+    # its first request, minutes for hundreds of thousands of tiles.
+    field_files_dir: Path = DATA_DIR / "field-files"
     thumbs_cache_dir: Path = DATA_DIR / "cache" / "thumbs"
     asset_previews_cache_dir: Path = DATA_DIR / "cache" / "asset_previews"
     band_display_cache_dir: Path = DATA_DIR / "cache" / "band_display"
@@ -179,6 +184,7 @@ for d in (
     settings.pointclouds_dir,
     settings.analysis_dir,
     settings.tiles_dir,
+    settings.field_files_dir,
     settings.thumbs_cache_dir,
     settings.asset_previews_cache_dir,
     settings.band_display_cache_dir,

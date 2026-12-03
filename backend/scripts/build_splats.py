@@ -21,7 +21,7 @@ Stages (each resumable — existing outputs are reused):
                   ENU (see _ENU_TO_GLTF below)
   4. undistort    GPU warp to PINHOLE at the training resolution
   5. train        scripts/gsplat_train.py (gsplat, in-repo)
-  6. tile         scripts/tile_splats_spz.py -> frontend/public/splats/<survey_id>/
+  6. tile         scripts/tile_splats_spz.py -> <field files>/splats/<survey_id>/
 
 Everything here is derived from the real frames; nothing is synthesised.
 """
@@ -41,7 +41,11 @@ import numpy as np
 AGROTWIN = Path(__file__).resolve().parents[2]
 DB_PATH = AGROTWIN / "data" / "agrotwin.db"
 SPLATS_DIR = AGROTWIN / "data" / "splats"
-PUBLIC_SPLATS = AGROTWIN / "frontend" / "public" / "splats"
+# what the viewer loads (the API's settings.field_files_dir: AGROTWIN_FIELD_FILES_DIR,
+# else field-files in AGROTWIN_DATA_DIR or data/)
+FIELD_FILES = Path(os.environ.get("AGROTWIN_FIELD_FILES_DIR")
+                   or Path(os.environ.get("AGROTWIN_DATA_DIR") or AGROTWIN / "data") / "field-files")
+SPLATS_OUT = FIELD_FILES / "splats"
 
 # After geo-alignment the model is ENU (x=E, y=N, z=U). glTF is y-up and
 # Cesium rotates glTF content +90° about X, (x, y, z) -> (x, -z, y). Storing
@@ -434,7 +438,7 @@ def training_gsd_m(proj: Path) -> float | None:
 
 
 def run_tile(proj: Path, ply: Path, meta: dict):
-    out = PUBLIC_SPLATS / proj.name
+    out = SPLATS_OUT / proj.name
     cmd = [
         sys.executable, str(Path(__file__).parent / "tile_splats_spz.py"),
         "--ply", str(ply), "--out-dir", str(out),
