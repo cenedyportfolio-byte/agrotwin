@@ -105,6 +105,21 @@ obvious from the code:
   symlink ... Operation not permitted", so the GPU extras (gsplat, pycolmap,
   ultralytics) had never been installed on the Linux laptop. Without symlink
   support, setup now uses `~/.cache/uv`.
+- **Node.js 26 needs `libatomic.so.1`** (`readelf -d`: Node 20, 22 and 24 do
+  not). Rocky Linux 8 on TnTech's cluster has no libatomic and no sudo, so the
+  downloaded Node 26 failed with "error while loading shared libraries". setup
+  runs `node -v` on each download and falls back to the previous LTS line.
+  `run.sh` treats a node that cannot start as missing.
+- **Slurm clusters** (`sbatch` on PATH): setup turns off sudo installs and the
+  service, and skips the Docker steps when there is no Docker.
+  - On the login node (no `SLURM_JOB_ID`, no GPU), both scripts print an
+    `srun` command for a GPU partition (interactive GPU partitions first, from
+    `sinfo`) and stop. Otherwise setup builds the CPU venv and run.sh starts
+    servers where clusters forbid them.
+  - In a job, `run.sh` prints the SSH tunnel command.
+  - TnTech's cluster (seen 2026-12-05): Rocky 8.10, partitions `gpu-interactive`
+    (4 h) and `gpu-warp` (7 days), 2× A100 per node, no Docker or Apptainer on
+    the login node.
 - setup.sh's functions can be sourced for tests: everything after the
   `BASH_SOURCE` guard is the setup itself.
 

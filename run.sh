@@ -35,6 +35,13 @@ lan_addresses() {
 
 say_addresses() {
   echo "AgroTwin: http://localhost:3000  (API http://localhost:8000/docs)"
+  if [ -n "${SLURM_JOB_ID:-}" ]; then
+    # a cluster's compute node: your PC reaches it through the login node
+    echo "  To open it, run this in a terminal on your own PC (keep it open):"
+    echo "    ssh -N -L 3000:$(hostname -s):3000 $(id -un)@<the cluster address you log in to>"
+    echo "  then open http://localhost:3000 on your PC. The job ends AgroTwin when its time is up."
+    return 0
+  fi
   for a in $(lan_addresses); do
     echo "  from other computers: http://$a:3000"
   done
@@ -51,6 +58,20 @@ if [ "${AGROTWIN_SERVICE:-0}" != 1 ] && command -v systemctl >/dev/null 2>&1 \
   say_addresses
   echo "  logs: journalctl -u agrotwin -f    restart: sudo systemctl restart agrotwin    stop: sudo systemctl stop agrotwin"
   exit 0
+fi
+
+# A Slurm cluster's login node has no GPU and is not for servers: AgroTwin
+# runs in a GPU job there (AGROTWIN_LOGIN_NODE_OK=1 starts it here anyway).
+if command -v sbatch >/dev/null 2>&1 && [ -z "${SLURM_JOB_ID:-}" ] && ! nvidia-smi -L >/dev/null 2>&1 \
+  && [ "${AGROTWIN_LOGIN_NODE_OK:-0}" != 1 ] && [ ! -f backend/.venv/.cpu-only ]; then
+  PARTITION="$(sinfo -h -o "%P %G" 2>/dev/null | awk '$2 ~ /gpu/ {p = $1; sub(/\*$/, "", p); if (!seen[p]++) print p}' \
+    | awk '{print ($0 ~ /interactive/) * 2 + ($0 ~ /gpu/), $0}' | sort -s -k1,1nr | head -n 1 | cut -d' ' -f2 || true)"
+  echo "This is the cluster's login node: no GPU here, and no place for servers. Start AgroTwin in"
+  echo "a GPU job (it waits until a GPU is free; it stops when the job's time is up):"
+  echo
+  echo "  srun -p ${PARTITION:-<a GPU partition>} --gres=gpu:1 -c 8 --mem=32G -t 4:00:00 --pty ./run.sh${*:+ $*}"
+  echo
+  exit 1
 fi
 
 # A docker group that setup.sh just gave counts from the next login: start
@@ -107,7 +128,8 @@ fi
 NEED_SETUP=0
 [ -n "$FALLBACK" ] || NEED_SETUP=1
 [ -d frontend/node_modules ] || NEED_SETUP=1
-command -v node >/dev/null 2>&1 || NEED_SETUP=1
+# (one that cannot start, e.g. a missing system library, counts as none)
+node -v >/dev/null 2>&1 || NEED_SETUP=1
 # backend/.venv/.cpu-only: ./setup.sh --cpu-only chose the CPU on this NVIDIA machine
 if [ "$HAS_GPU" -eq 1 ] && [ -z "$PY" ] && [ ! -f backend/.venv/.cpu-only ]; then
   NEED_SETUP=1

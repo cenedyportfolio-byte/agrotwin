@@ -424,10 +424,13 @@ node_major() {
   node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0
 }
 
-# Node.js 20+: the system's, else the newest Node.js LTS from nodejs.org into
-# $TOOLS_DIR (no sudo), checksum-verified. run.sh puts it on PATH.
+# Node.js 20+ that runs: the system's, else from nodejs.org into $TOOLS_DIR (no
+# sudo), checksum-verified: the newest LTS line whose build runs here. Node 26
+# needs libatomic.so.1, which RHEL / Rocky systems without the libatomic
+# package lack ("error while loading shared libraries"); Node 24 does not.
+# run.sh puts it on PATH.
 ensure_node() {
-  local py="$1" arch ver file tmp sum
+  local py="$1" arch ver versions file tmp sum dir
   if [ -x "$NODE_HOME/bin/node" ]; then
     export PATH="$NODE_HOME/bin:$PATH"
   fi
@@ -439,22 +442,38 @@ ensure_node() {
     aarch64|arm64) arch=arm64 ;;
     *) return 1 ;;
   esac
-  echo "== Installing Node.js LTS into $TOOLS_DIR (no sudo needed) =="
-  ver="$(curl -fsSL --retry 3 https://nodejs.org/dist/index.json \
-    | "$py" -c 'import json, sys; print(next(r["version"] for r in json.load(sys.stdin) if r.get("lts")))' 2>/dev/null)" || return 1
-  file="node-$ver-linux-$arch.tar.gz"
-  tmp="$(mktemp -d)"
-  if curl -fsSL --retry 3 -o "$tmp/$file" "https://nodejs.org/dist/$ver/$file" \
-    && curl -fsSL --retry 3 -o "$tmp/SHASUMS256.txt" "https://nodejs.org/dist/$ver/SHASUMS256.txt" \
-    && sum="$(awk -v f="$file" '$2 == f {print $1}' "$tmp/SHASUMS256.txt")" && [ -n "$sum" ] \
-    && [ "$sum" = "$(sha256sum "$tmp/$file" | cut -d' ' -f1)" ] \
-    && mkdir -p "$TOOLS_DIR" && tar -xzf "$tmp/$file" -C "$TOOLS_DIR" \
-    && ln -sfn "node-$ver-linux-$arch" "$NODE_HOME"; then
+  # the newest release of each LTS line from Node 20 on, newest line first
+  versions="$(curl -fsSL --retry 3 https://nodejs.org/dist/index.json | "$py" -c '
+import json, sys
+newest = {}
+for r in json.load(sys.stdin):
+    major = int(r["version"][1:].split(".")[0])
+    if r.get("lts") and major >= 20:
+        newest.setdefault(major, r["version"])
+print(" ".join(newest[m] for m in sorted(newest, reverse=True)))' 2>/dev/null)" || return 1
+  for ver in $versions; do
+    echo "== Installing Node.js $ver (LTS) into $TOOLS_DIR (no sudo needed) =="
+    file="node-$ver-linux-$arch.tar.gz"
+    dir="$TOOLS_DIR/node-$ver-linux-$arch"
+    tmp="$(mktemp -d)"
+    if ! { curl -fsSL --retry 3 -o "$tmp/$file" "https://nodejs.org/dist/$ver/$file" \
+      && curl -fsSL --retry 3 -o "$tmp/SHASUMS256.txt" "https://nodejs.org/dist/$ver/SHASUMS256.txt" \
+      && sum="$(awk -v f="$file" '$2 == f {print $1}' "$tmp/SHASUMS256.txt")" && [ -n "$sum" ] \
+      && [ "$sum" = "$(sha256sum "$tmp/$file" | cut -d' ' -f1)" ] \
+      && mkdir -p "$TOOLS_DIR" && tar -xzf "$tmp/$file" -C "$TOOLS_DIR"; }; then
+      rm -rf "$tmp"
+      return 1  # a download problem: an older line would not fix it
+    fi
     rm -rf "$tmp"
-    export PATH="$NODE_HOME/bin:$PATH"
-    return 0
-  fi
-  rm -rf "$tmp"
+    if "$dir/bin/node" -v >/dev/null 2>&1; then
+      ln -sfn "node-$ver-linux-$arch" "$NODE_HOME"
+      export PATH="$NODE_HOME/bin:$PATH"
+      return 0
+    fi
+    echo "[INFO] Node.js $ver does not run here: $("$dir/bin/node" -v 2>&1 | head -n 1)"
+    echo "       Trying the previous LTS line."
+    rm -rf "$dir"
+  done
   return 1
 }
 
@@ -477,7 +496,11 @@ ensure_cuda_toolkit() {
   NVCC_BIN=""
   if ! can_install_system; then
     echo "[INFO] 3D splat training compiles GPU code on first use: it needs the CUDA Toolkit $maj.x"
-    echo "       (nvcc; https://developer.nvidia.com/cuda-downloads). Nothing else does."
+    if on_cluster; then
+      echo "       (nvcc): on this cluster 'module load' its CUDA $maj module before ./run.sh. Nothing else needs it."
+    else
+      echo "       (nvcc; https://developer.nvidia.com/cuda-downloads). Nothing else does."
+    fi
     return 0
   fi
   if ! grep -rqs "developer.download.nvidia.com/compute/cuda/repos" /etc/apt/sources.list /etc/apt/sources.list.d/; then
@@ -669,6 +692,24 @@ firewall_hint() {
   fi
 }
 
+# -- Slurm clusters (university HPC): GPUs only inside jobs, no sudo ----------
+
+on_cluster() { command -v sbatch >/dev/null 2>&1; }
+
+# A cluster's login node: no job running here and no GPU (the GPUs are on the
+# compute nodes, handed out by Slurm).
+on_login_node() {
+  on_cluster && [ -z "${SLURM_JOB_ID:-}" ] && ! nvidia-smi -L >/dev/null 2>&1
+}
+
+# A partition with GPUs, for the srun command to suggest: interactive GPU
+# partitions first (gpu-interactive), then the others in sinfo's order.
+slurm_gpu_partition() {
+  command -v sinfo >/dev/null 2>&1 || return 1
+  sinfo -h -o "%P %G" 2>/dev/null | awk '$2 ~ /gpu/ {p = $1; sub(/\*$/, "", p); if (!seen[p]++) print p}' \
+    | awk '{print ($0 ~ /interactive/) * 2 + ($0 ~ /gpu/), $0}' | sort -s -k1,1nr | head -n 1 | cut -d' ' -f2
+}
+
 # Sourced (tests): the functions only.
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 
@@ -719,10 +760,31 @@ done
 export PATH
 read_os
 
+# On a Slurm cluster: no sudo and no background service (not ours to install),
+# and setup belongs in a GPU job: on the login node it would see no GPU and
+# build the CPU venv. AGROTWIN_LOGIN_NODE_OK=1 runs it there anyway.
+if on_cluster; then
+  NO_SYSTEM=1
+  SERVICE=no
+  if [ "$CPU_ONLY" -eq 0 ] && on_login_node && [ "${AGROTWIN_LOGIN_NODE_OK:-0}" != 1 ]; then
+    PARTITION="$(slurm_gpu_partition || true)"
+    if [ -n "$PARTITION" ]; then
+      echo "This is the cluster's login node: no GPU here, the GPUs are on the compute nodes."
+      echo "Run setup in a GPU job instead (it waits until a GPU is free, then asks its questions):"
+      echo
+      echo "  srun -p $PARTITION --gres=gpu:1 -c 8 --mem=32G -t 2:00:00 --pty ./setup.sh${*:+ $*}"
+      echo
+      exit 1
+    fi
+  fi
+fi
+
 echo "============================="
 echo "  AgroTwin - Linux Setup"
 echo "============================="
-if can_install_system && [ "$(id -u)" -ne 0 ]; then
+if on_cluster; then
+  echo "On a cluster (Slurm${SLURM_JOB_ID:+ job $SLURM_JOB_ID}): everything installs under your home folder, nothing with sudo."
+elif can_install_system && [ "$(id -u)" -ne 0 ]; then
   echo "Missing system software is installed with sudo (it may ask for your password)."
 fi
 
@@ -745,7 +807,8 @@ echo "[OK] Python: $PY_BIN ($("$PY_BIN" --version 2>&1))"
 ensure_uv || true
 
 if ! ensure_node "$PY_BIN"; then
-  echo "ERROR: Node.js 20+ is required, and it could not be installed (no internet?)." >&2
+  echo "ERROR: Node.js 20+ is required, and none that runs here could be installed (see above;" >&2
+  echo "  no internet?). On a cluster, 'module load nodejs' first may provide one." >&2
   exit 1
 fi
 echo "[OK] Node.js: $(node -v) ($(command -v node))"
@@ -932,8 +995,12 @@ create_first_admin "$BACKEND_PY"
 # Container Toolkit installed when missing, the same check the API makes
 # before it switches them on, and the ODM image downloaded once. Without them
 # (no apt, --no-system-install) it is not an error: quick maps run without
-# Docker, and the script says what to install.
-if [ "$GPU_OK" -eq 1 ]; then
+# Docker, and the script says what to install. A cluster without Docker:
+# its instructions (sudo) do not apply there.
+if [ "$GPU_OK" -eq 1 ] && on_cluster && ! command -v docker >/dev/null 2>&1; then
+  echo "[INFO] Detailed maps need Docker, which this cluster does not have: AgroTwin makes the"
+  echo "       quick maps here (everything else works)."
+elif [ "$GPU_OK" -eq 1 ]; then
   echo "== detailed maps: Docker and the GPU =="
   ODM_FLAG=()
   [ "$SKIP_ODM" -eq 1 ] && ODM_FLAG=(--check)
@@ -980,6 +1047,11 @@ echo
 echo "============================="
 echo "  Setup complete ($BACKEND_PY)"
 echo "============================="
+if on_cluster; then
+  echo "Start AgroTwin in a GPU job; it prints the ssh command that opens it on your PC:"
+  echo "  srun -p $(slurm_gpu_partition || echo '<a GPU partition>') --gres=gpu:1 -c 8 --mem=32G -t 4:00:00 --pty ./run.sh"
+  exit 0
+fi
 if systemctl is-active --quiet agrotwin 2>/dev/null; then
   echo "AgroTwin runs in the background (it is starting; the first start builds the web app)."
   echo "  logs: journalctl -u agrotwin -f    restart: sudo systemctl restart agrotwin    stop: sudo systemctl stop agrotwin"

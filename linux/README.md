@@ -65,6 +65,25 @@ and `setup.sh` print the addresses. If the ufw firewall is on, they say so:
 | Service | `systemctl status agrotwin`, `journalctl -u agrotwin -f`, `sudo systemctl restart agrotwin`; `./run.sh` says so when it already runs |
 | Remove the service | `sudo systemctl disable --now agrotwin && sudo rm /etc/systemd/system/agrotwin.service` |
 
+**On a Slurm cluster (university HPC, no sudo).** The login node has no GPU,
+so both scripts there only print the `srun` command to use instead:
+
+```bash
+srun -p gpu-interactive --gres=gpu:1 -c 8 --mem=32G -t 2:00:00 --pty ./setup.sh   # once
+srun -p gpu-interactive --gres=gpu:1 -c 8 --mem=32G -t 4:00:00 --pty ./run.sh     # each time
+```
+
+In a job, `run.sh` prints the `ssh -N -L 3000:<node>:3000 ...` command to run
+on your PC; then open http://localhost:3000. On a cluster:
+
+- everything installs under your home folder;
+- the background service, sudo and Docker steps are skipped, so you get quick
+  maps only, no detailed maps;
+- AgroTwin stops when the job's time is up;
+- for 3D splat training, `module load` the cluster's CUDA module (PyTorch's
+  major version) before `run.sh`;
+- `AGROTWIN_LOGIN_NODE_OK=1` runs either script on the login node anyway.
+
 The Windows virtual environments on this drive (`backend/.venv`,
 `backend/.venv-gpu`, with `Scripts\*.exe`) do not work on Linux; setup builds
 Linux ones. Everything else (code, database, data, tiles, models, splats) is
