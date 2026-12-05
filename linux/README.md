@@ -26,42 +26,60 @@ Detailed engineering notes with measurements: [`fixing/FIXES_NEEDED.md`](../fixi
 
 ## 1. First steps on Linux
 
-The Windows virtual environments on this drive (`backend/.venv`,
-`backend/.venv-gpu`, with `Scripts\*.exe`) **do not work on Linux** — build Linux
-ones. Everything else (code, database, data, tiles, models, splats) is shared.
+One command, from a plain terminal (no desktop needed):
 
 ```bash
-cd /media/<you>/<drive>/argoTwinv2        # or wherever the drive / checkout is
-
-# 1. CPU environment + frontend deps + path relocation (existing script)
-./setup.sh
-
-# 2. GPU environment (recommended — the user wants everything GPU-based).
-#    Match the torch CUDA build to the machine's driver (cu130 was used on Windows).
-python3.11 -m venv backend/.venv-gpu
-backend/.venv-gpu/bin/pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130
-backend/.venv-gpu/bin/pip install -r backend/requirements-gpu.txt
-backend/.venv-gpu/bin/pip uninstall -y opencv-python            # ultralytics pulls it in
-backend/.venv-gpu/bin/pip install --force-reinstall --no-deps opencv-python-headless
-backend/.venv-gpu/bin/python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
-
-# 3. Check every stored file path resolves here (expect "0 still missing")
-( cd backend && .venv-gpu/bin/python -m scripts.relocate_paths --dry-run )
-( cd backend && .venv-gpu/bin/python -m scripts.relocate_paths )
-
-# 4. Run (now prefers backend/.venv-gpu automatically)
-./run.sh dev          # http://localhost:3000 , API docs http://localhost:8000/docs
+git clone <repository URL> argoTwinv2 && cd argoTwinv2   # or the drive's folder
+./run.sh
 ```
 
+The first `./run.sh` runs `./setup.sh`, which installs what is missing and
+checks the rest (run it again any time to repair; it skips what is there):
+
+| What | How |
+|---|---|
+| curl, git, C++ compiler, Python's venv and header parts | apt, with sudo (asks for your password) |
+| NVIDIA driver, for an NVIDIA card without one | `ubuntu-drivers install`, then it offers to restart: run `./run.sh` again afterwards and setup carries on |
+| Python 3.11–3.13 | the system's; else Python 3.12 from uv, under your home folder (no sudo) |
+| Node.js 20+ | the system's; else the newest Node.js LTS in `~/.local/share/agrotwin` (no sudo) |
+| CUDA PyTorch (GPU venv) | the newest build the driver runs that has wheels for this Python (`cu132` on a CUDA 13.x driver at the time of writing), tested by running on the GPU; when it cannot run there, the newest one |
+| GPU extras | gsplat, pycolmap, ultralytics |
+| CUDA Toolkit, for 3D splat training | NVIDIA's CUDA apt repository, PyTorch's CUDA version; an apt pin keeps the NVIDIA driver Ubuntu's own |
+| Docker + NVIDIA Container Toolkit | `docker.io` and NVIDIA's repository; you join the `docker` group (`run.sh` applies it at once, no new login) |
+| OpenDroneMap image (detailed maps) | downloaded once, ~9 GB (`--skip-odm`: the first detailed map downloads it) |
+| First admin account | asked for in the terminal; unattended: `AGROTWIN_ADMIN_EMAIL`, `AGROTWIN_ADMIN_PASSWORD` (and `AGROTWIN_ADMIN_NAME`) |
+| Background service | asked (yes by default without a desktop): systemd service `agrotwin`, keeps running after you log out and starts at boot |
+
+The system installs (sudo) are for Ubuntu, Debian and their derivatives (Mint,
+Pop!_OS). On other distributions setup names what is missing and still
+installs Python, Node.js, the venv and its packages itself.
+
+From another computer open `http://<this machine's address>:3000`: `run.sh`
+and `setup.sh` print the addresses. If the ufw firewall is on, they say so:
+`sudo ufw allow 3000/tcp`.
+
+| | |
+|---|---|
+| Options | `./setup.sh --cpu-only`, `--skip-odm`, `--no-system-install` (nothing with sudo), `--service` / `--no-service` |
+| Another PyTorch build | `AGROTWIN_CUDA_TAG=cu130 ./setup.sh` |
+| Service | `systemctl status agrotwin`, `journalctl -u agrotwin -f`, `sudo systemctl restart agrotwin`; `./run.sh` says so when it already runs |
+| Remove the service | `sudo systemctl disable --now agrotwin && sudo rm /etc/systemd/system/agrotwin.service` |
+
+The Windows virtual environments on this drive (`backend/.venv`,
+`backend/.venv-gpu`, with `Scripts\*.exe`) do not work on Linux; setup builds
+Linux ones. Everything else (code, database, data, tiles, models, splats) is
+shared, and every start re-points stored file paths to where the folder is now
+(`scripts.relocate_paths`).
+
 Notes:
-- `setup.sh` builds the venv on the local disk and copies it here because the
-  drive is **exFAT** (no symlinks). The GPU venv is ~6 GB; building it on the
-  local disk and pointing `backend/.venv-gpu` at it is fine too.
+- On an **exFAT** drive (no symlinks) the GPU venv goes to `~/.venvs/agrotwin`
+  on the local disk (~6 GB); `run.sh` finds it there.
 - Raw DJI frames are found automatically in `<project>/Data/DJI_*`. If they
   live elsewhere, set `AGROTWIN_RAW_DATA_ROOT=/path/to/folder-with-DJI_folders`.
-- `run_gpu.ps1` is Windows-only. On Linux run the GPU scripts directly:
-  `cd backend && CUDA_HOME=/usr/local/cuda .venv-gpu/bin/python -m scripts.build_splats --survey <id>`
-  (gsplat compiles its CUDA kernels on first use with gcc + nvcc).
+- `run_gpu.ps1` is Windows-only. On Linux `run.sh` sets `CUDA_HOME` to the CUDA
+  Toolkit of PyTorch's version; to run a GPU script by hand:
+  `cd backend && CUDA_HOME=/usr/local/cuda-13.0 ~/.venvs/agrotwin/bin/python -m scripts.build_splats --survey <id>`
+  (gsplat compiles its CUDA kernels on first use with g++ + nvcc).
 - Headless visual checks (`frontend/scripts/{zoomcheck,seamcheck,modecheck,splatcheck,shot}.mjs`)
   default to the Windows Chrome path: run them with `CHROME=/usr/bin/google-chrome`.
 - Line endings: `.gitattributes` is `* text=auto` and the Windows checkout has

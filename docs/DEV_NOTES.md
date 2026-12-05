@@ -60,6 +60,54 @@ external drive and are referenced by absolute path — nothing is duplicated.
 This matches the precedent already set by the `CesiumSplatData` project
 (same machine, same issue, documented in its own README).
 
+## Linux setup installs everything, from a plain terminal (2026-12-05)
+
+`./run.sh` on a new Linux machine runs `./setup.sh`, which now installs what
+used to be manual. The list is in `linux/README.md` §1. Choices that aren't
+obvious from the code:
+
+- **PyTorch build.** setup reads PyTorch's index
+  (`download.pytorch.org/whl/torch/` and `.../torchvision/`). It takes the
+  newest CUDA build that has both wheels for this Python and is no newer than
+  the driver's CUDA version. A fixed table pinned new machines to `cu130`,
+  while torch 2.15 exists only for `cu132`, and a future GPU needs the newest
+  build.
+  - If a CUDA Toolkit is already installed, builds of its major version come
+    first, because gsplat compiles with that nvcc.
+  - Compute capability below 7.5 skips CUDA 13, which dropped those GPUs.
+  - The venv check runs a sum on the GPU, not only
+    `torch.cuda.is_available()`: a build without the GPU's architecture
+    reports "yes" there and then fails every kernel. When the preferred build
+    fails that check, setup installs the newest one instead.
+  - `cu134` had torch but no torchvision wheels at the time of writing, so it
+    is skipped.
+- **CUDA Toolkit** comes from NVIDIA's CUDA apt repository, matching PyTorch's
+  CUDA version. `/etc/apt/preferences.d/agrotwin-cuda-toolkit` pins every
+  driver package from that repository to -1. Otherwise `apt upgrade` would
+  replace Ubuntu's driver with NVIDIA's, and the prebuilt kernel module would
+  stop matching it. Checked in a fresh ubuntu:22.04: `cuda-toolkit-13-0`
+  installs 160 packages, and the driver candidate stays Ubuntu's.
+- **Python and Node.js** never need sudo. A missing Python 3.11–3.13 comes
+  from uv (`uv python install 3.12`; Ubuntu 22.04 has only 3.10). Node.js is
+  the newest LTS tarball (SHA-256 checked) in `~/.local/share/agrotwin/node`.
+  `run.sh` puts both on PATH; a systemd service's PATH lacks them.
+- **Docker group.** `usermod -aG docker` counts from the next login. `run.sh`
+  re-runs itself under `sg docker` (guarded by `AGROTWIN_SG`), so detailed
+  maps work in the session that ran setup.
+- **Service.** `/etc/systemd/system/agrotwin.service` runs `run.sh` with
+  `AGROTWIN_SERVICE=1`. That variable is used instead of systemd's
+  `INVOCATION_ID`, which a terminal launched from a desktop app can inherit.
+  Inside the service `run.sh` never starts setup, because setup asks questions
+  and uses sudo; it exits, and `StartLimitBurst` stops the restarts. Started by
+  hand while the service runs, `run.sh` only prints the addresses.
+- **uv's cache on exFAT.** uv links files inside its own cache. With
+  `UV_CACHE_DIR` on the exFAT drive every install failed with "failed to
+  symlink ... Operation not permitted", so the GPU extras (gsplat, pycolmap,
+  ultralytics) had never been installed on the Linux laptop. Without symlink
+  support, setup now uses `~/.cache/uv`.
+- setup.sh's functions can be sourced for tests: everything after the
+  `BASH_SOURCE` guard is the setup itself.
+
 ## Map files live in `data/field-files`, not `frontend/public` (2026-12-03)
 
 A flight's map tiles (200,000+ files), 3D models and splats are written to

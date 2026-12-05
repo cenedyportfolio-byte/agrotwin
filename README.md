@@ -30,14 +30,22 @@ npm run stop       # stops them, even if started from another window
 `run.ps1`, which also runs directly: `.\run.ps1 dev`, or `.\run.ps1` for a
 production build served once built.
 
-Linux / macOS:
+Linux, from a plain terminal (no desktop needed):
 
 ```bash
-./setup.sh         # one-time: venv, npm ci, Cesium assets
 ./run.sh           # or ./run.sh dev
 ```
 
-Open http://localhost:3000 (API docs at http://localhost:8000/docs). Both
+The first start runs `./setup.sh` by itself. It installs what is missing (with
+sudo on Ubuntu / Debian and their derivatives): system packages, the NVIDIA
+driver, Python 3.12 and Node.js LTS when the system has none that fit, the CUDA
+PyTorch build that suits the GPU, the CUDA Toolkit, Docker with the NVIDIA
+Container Toolkit, and the OpenDroneMap image. It then asks for the first admin
+account, and whether AgroTwin should run in the background and start at boot
+(systemd). Details and options: [linux/README.md](linux/README.md).
+
+Open http://localhost:3000, or from another computer the address `run.sh`
+prints (API docs at http://localhost:8000/docs). Both
 launchers keep temp files, package caches and logs inside this folder
 (`.cache/`, `logs/`).
 

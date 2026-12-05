@@ -2,13 +2,68 @@
 # Starts AgroTwin from this folder (any machine / mount point).
 #   ./run.sh        production: builds the frontend when its source changed, then serves it
 #   ./run.sh dev    hot-reloading dev servers (slow from a USB/exFAT drive)
-# Backend :8000, frontend :3000. Ctrl-C stops both.
+# Backend :8000, frontend :3000 (also from other computers: http://<this machine>:3000).
+# Ctrl-C stops both. The first time (or when something is missing) it runs
+# ./setup.sh, which installs everything, from a plain terminal. When setup
+# installed the background service, AgroTwin already runs: this says so.
 # Map tiles, 3D models and splats live in data/field-files and are served as
 # soon as they are made (frontend/lib/server/fieldFiles): no restart needed.
 set -euo pipefail
 cd "$(dirname "$0")"
+SELF="$PWD/$(basename "$0")"
 MODE="${1:-prod}"
 NEXT="node node_modules/next/dist/bin/next"   # no node_modules/.bin on exFAT
+
+# uv and Node.js that setup.sh installed under your home folder (no sudo), and
+# what the background service's bare PATH lacks
+TOOLS_DIR="${AGROTWIN_TOOLS_DIR:-$HOME/.local/share/agrotwin}"
+for d in "$HOME/.local/bin" "$TOOLS_DIR/node/bin"; do
+  if [ -d "$d" ]; then
+    case ":$PATH:" in *":$d:"*) ;; *) PATH="$d:$PATH" ;; esac
+  fi
+done
+export PATH
+
+lan_addresses() {
+  if command -v ip >/dev/null 2>&1; then
+    ip -4 -o addr show scope global 2>/dev/null \
+      | awk '$2 !~ /^(docker|br-|veth|virbr|lxc|cni|flannel)/ {split($4, a, "/"); print a[1]}'
+  else
+    hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+\.' | grep -vE '^(127|172\.(1[7-9]|2[0-9]|3[01]))\.' || true
+  fi
+}
+
+say_addresses() {
+  echo "AgroTwin: http://localhost:3000  (API http://localhost:8000/docs)"
+  for a in $(lan_addresses); do
+    echo "  from other computers: http://$a:3000"
+  done
+  if [ -r /etc/ufw/ufw.conf ] && grep -q '^ENABLED=yes' /etc/ufw/ufw.conf; then
+    echo "  (the firewall, ufw, is on: to let other computers in:  sudo ufw allow 3000/tcp)"
+  fi
+}
+
+# setup.sh's background service (systemd) runs this script with
+# AGROTWIN_SERVICE=1; started by hand while it runs, there is nothing to do
+if [ "${AGROTWIN_SERVICE:-0}" != 1 ] && command -v systemctl >/dev/null 2>&1 \
+  && systemctl is-active --quiet agrotwin 2>/dev/null; then
+  echo "AgroTwin already runs in the background (service agrotwin)."
+  say_addresses
+  echo "  logs: journalctl -u agrotwin -f    restart: sudo systemctl restart agrotwin    stop: sudo systemctl stop agrotwin"
+  exit 0
+fi
+
+# A docker group that setup.sh just gave counts from the next login: start
+# with it now (sg), so detailed maps can use Docker without logging out.
+with_new_docker_group() {
+  if [ "${AGROTWIN_SG:-0}" != 1 ] && [ "$(id -u)" -ne 0 ] && command -v sg >/dev/null 2>&1 \
+    && ! id -nG | tr ' ' '\n' | grep -qx docker \
+    && getent group docker 2>/dev/null | cut -d: -f4 | tr ',' '\n' | grep -qx "$(id -un)"; then
+    export AGROTWIN_SG=1
+    exec sg docker -c "$(printf '%q ' "$SELF" "$@")"
+  fi
+}
+with_new_docker_group "$@"
 
 # The backend's Python: the first one whose torch sees a CUDA GPU, so mosaics,
 # band orthophotos and analysis run on the NVIDIA GPU. AGROTWIN_PYTHON
@@ -18,37 +73,63 @@ resolve_backend_python() {
   PY=""
   FALLBACK=""
   GPU_DEV=""
+  TORCH_CUDA=""
+  local out
   for c in "${AGROTWIN_PYTHON:-}" "$PWD/backend/.venv-gpu/bin/python" "$HOME/.venvs/agrotwin/bin/python" "$PWD/backend/.venv/bin/python"; do
     [ -n "$c" ] && [ -x "$c" ] || continue
     [ -n "$FALLBACK" ] || FALLBACK="$c"
     # one process: a cold "import torch" from a USB drive can take a minute
-    if GPU_DEV="$("$c" -c "import fastapi, torch, sys; ok = torch.cuda.is_available(); print(torch.cuda.get_device_name(0) if ok else ''); sys.exit(0 if ok else 1)" 2>/dev/null)"; then
+    if out="$("$c" -c "import fastapi, torch, sys; ok = torch.cuda.is_available(); print(torch.cuda.get_device_name(0) + '|' + (torch.version.cuda or '') if ok else ''); sys.exit(0 if ok else 1)" 2>/dev/null)"; then
       PY="$c"
+      GPU_DEV="${out%|*}"
+      TORCH_CUDA="${out##*|}"
       break
     fi
-    GPU_DEV=""
   done
 }
 
 resolve_backend_python
 # nvidia-smi installed = an NVIDIA machine, even when it fails right now (e.g.
-# a kernel update before the reboot): setup.sh then names the driver problem
-# instead of the backend quietly running on the CPU
+# a kernel update before the reboot), and so is an NVIDIA card without its
+# driver: setup.sh then installs or names the driver problem instead of the
+# backend quietly running on the CPU
 HAS_GPU=0
 if command -v nvidia-smi >/dev/null 2>&1; then
   HAS_GPU=1
+else
+  for dev in /sys/bus/pci/devices/*; do
+    if [ "$(cat "$dev/vendor" 2>/dev/null)" = "0x10de" ]; then
+      case "$(cat "$dev/class" 2>/dev/null)" in 0x03*) HAS_GPU=1 ;; esac
+    fi
+  done
 fi
 
 NEED_SETUP=0
 [ -n "$FALLBACK" ] || NEED_SETUP=1
 [ -d frontend/node_modules ] || NEED_SETUP=1
+command -v node >/dev/null 2>&1 || NEED_SETUP=1
 # backend/.venv/.cpu-only: ./setup.sh --cpu-only chose the CPU on this NVIDIA machine
 if [ "$HAS_GPU" -eq 1 ] && [ -z "$PY" ] && [ ! -f backend/.venv/.cpu-only ]; then
   NEED_SETUP=1
 fi
 if [ "$NEED_SETUP" -eq 1 ]; then
+  if [ "${AGROTWIN_SERVICE:-0}" = 1 ]; then
+    # setup asks questions and uses sudo: not from the background service
+    echo "AgroTwin needs ./setup.sh (something is missing or the GPU setup broke): run it in a terminal." >&2
+    exit 1
+  fi
   echo "Dependencies not ready - running ./setup.sh..."
   ./setup.sh
+  # setup may have started the background service: then that one runs AgroTwin
+  if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet agrotwin 2>/dev/null; then
+    exit 0
+  fi
+  for d in "$HOME/.local/bin" "$TOOLS_DIR/node/bin"; do
+    if [ -d "$d" ]; then
+      case ":$PATH:" in *":$d:"*) ;; *) PATH="$d:$PATH" ;; esac
+    fi
+  done
+  with_new_docker_group "$@"
   resolve_backend_python
 fi
 
@@ -72,6 +153,18 @@ NV_LIBS=$("$PY" -c "import glob,site;print(':'.join(p for sp in site.getsitepack
 if [ -n "$NV_LIBS" ]; then
   export LD_LIBRARY_PATH="${NV_LIBS}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   echo "NVIDIA libs added to LD_LIBRARY_PATH"
+fi
+
+# The CUDA Toolkit of PyTorch's CUDA version (setup.sh installs it): 3D splat
+# training (gsplat) compiles its GPU code with it on first use.
+if [ -n "$TORCH_CUDA" ] && [ -z "${CUDA_HOME:-}" ]; then
+  for d in "/usr/local/cuda-$TORCH_CUDA" $(ls -d "/usr/local/cuda-${TORCH_CUDA%%.*}".* 2>/dev/null | sort -rV); do
+    if [ -x "$d/bin/nvcc" ]; then
+      export CUDA_HOME="$d"
+      export PATH="$d/bin:$PATH"
+      break
+    fi
+  done
 fi
 
 # stored paths follow the checkout; also moves map files an older version kept
@@ -108,5 +201,5 @@ else
     fi
     exec $NEXT start -H 0.0.0.0 ) &
 fi
-echo "AgroTwin: http://localhost:3000  (API http://localhost:8000/docs)"
+say_addresses
 wait

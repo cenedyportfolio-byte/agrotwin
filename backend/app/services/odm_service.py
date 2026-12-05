@@ -205,9 +205,16 @@ def docker_gpu_check() -> tuple[bool, str]:
     if docker is None:
         return False, "Docker is not installed"
     try:
-        if subprocess.run([docker, "info", "--format", "{{.ServerVersion}}"], capture_output=True,
-                          timeout=30).returncode != 0:
-            return False, "Docker is installed but not running - start Docker Desktop"
+        info = subprocess.run([docker, "info", "--format", "{{.ServerVersion}}"], capture_output=True,
+                              text=True, timeout=30)
+        if info.returncode != 0:
+            # on Linux the usual cause is the docker group: given (setup.sh), but
+            # it counts from the next login (run.sh starts with it right away)
+            if "permission denied" in (info.stderr or "").lower():
+                return False, ("this user may not use Docker - add it to the docker group "
+                               "(sudo usermod -aG docker $USER) and log in again")
+            return False, "Docker is installed but not running - " + (
+                "start Docker Desktop" if os.name == "nt" else "start it: sudo systemctl start docker")
         # the ODM image when it is here already (nothing to download), else a small one
         have_odm = subprocess.run([docker, "image", "inspect", settings.odm_image], capture_output=True,
                                   timeout=30).returncode == 0
