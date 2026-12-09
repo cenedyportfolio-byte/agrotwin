@@ -189,6 +189,39 @@ if [ -n "$TORCH_CUDA" ] && [ -z "${CUDA_HOME:-}" ]; then
   done
 fi
 
+# Say so when that toolkit is missing: nothing else needs it, so AgroTwin
+# still starts. run.sh runs setup.sh only when something it needs is missing,
+# so a machine set up before setup.sh installed the toolkit never gets it.
+# The nvcc checked is the one PyTorch will compile with: $CUDA_HOME, else
+# $CUDA_PATH, else nvcc on the PATH, else /usr/local/cuda (torch's own order),
+# and its major version must be PyTorch's.
+if [ -n "$TORCH_CUDA" ]; then
+  CUDA_MAJOR="${TORCH_CUDA%%.*}"
+  if [ -n "${CUDA_HOME:-}" ]; then
+    NVCC="$CUDA_HOME/bin/nvcc"
+  elif [ -n "${CUDA_PATH:-}" ]; then
+    NVCC="$CUDA_PATH/bin/nvcc"
+  else
+    NVCC="$(command -v nvcc 2>/dev/null || echo /usr/local/cuda/bin/nvcc)"
+  fi
+  NVCC_MAJOR=""
+  if [ -x "$NVCC" ]; then
+    NVCC_MAJOR="$("$NVCC" --version 2>/dev/null | sed -n 's/.*release \([0-9][0-9]*\)\..*/\1/p' || true)"
+  fi
+  if [ "$NVCC_MAJOR" != "$CUDA_MAJOR" ]; then
+    echo "Note: 3D splat training (backend/scripts/build_splats.py) needs the CUDA Toolkit $CUDA_MAJOR.x,"
+    echo "  the CUDA version of this PyTorch ($TORCH_CUDA). Everything else works without it."
+    if [ -n "$NVCC_MAJOR" ]; then
+      echo "  Found CUDA Toolkit $NVCC_MAJOR.x instead ($NVCC)."
+    fi
+    if [ -n "${SLURM_JOB_ID:-}" ]; then
+      echo "  On this cluster: 'module load' its CUDA $CUDA_MAJOR module before ./run.sh."
+    else
+      echo "  To install it, run ./setup.sh once in a terminal (it uses sudo; a download of a few GB)."
+    fi
+  fi
+fi
+
 # stored paths follow the checkout; also moves map files an older version kept
 # under frontend/public into data/field-files, once (says so on stderr)
 ( cd backend && "$PY" -m scripts.relocate_paths >/dev/null ) || true

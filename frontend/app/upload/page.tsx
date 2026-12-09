@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { CROP_TYPES, formatArea } from "@/lib/farm";
 import { useFileCheck } from "@/lib/useFileCheck";
 import { useMe } from "@/lib/useMe";
-import type { SurveyImage } from "@/lib/types";
+import type { Survey, SurveyImage } from "@/lib/types";
 import { GcpFileFields, useGcpFileCheck } from "@/components/surveys/GcpFileFields";
 
 const RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 30_000];
@@ -32,6 +32,26 @@ async function sendBatch(surveyId: string, batch: File[], onRetry: (n: number) =
       await sleep(RETRY_DELAYS_MS[attempt]);
     }
   }
+}
+
+/** An earlier upload of these photos to this field that stopped before the end
+ * (AgroTwin restarted, or the connection was lost for longer than the
+ * retries): its flight and the photos it already has, so that pressing Upload
+ * again carries on there instead of making a second flight. Only a flight
+ * whose processing has not started, and only when it already holds some of
+ * the chosen photos (DJI file names carry the time they were taken). */
+async function unfinishedUpload(fieldId: string, photos: File[]): Promise<{ survey: Survey; have: Set<string> } | null> {
+  const open = (await api.listFieldSurveys(fieldId))
+    .filter((s) => s.status === "PENDING" || s.status === "UPLOADING")
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  const names = new Set(photos.map((f) => f.name));
+  for (const survey of open) {
+    const job = await api.getJob(survey.id);
+    if (job && job.status !== "PENDING" && job.status !== "UPLOADING") continue; // queued or processing already
+    const have = new Set((await api.listSurveyImages(survey.id)).map((img) => img.filename));
+    if ([...have].some((name) => names.has(name))) return { survey, have };
+  }
+  return null;
 }
 
 function formatSize(bytes: number): string {
@@ -82,7 +102,13 @@ function groupFolder(list: File[]): { groups: FolderGroup[]; skipped: number } {
 
 const dayLabel = (day: string) => new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" });
 
-type Phase = { kind: "idle" } | { kind: "uploading"; done: number; retry?: number } | { kind: "starting" } | { kind: "error"; message: string };
+type Phase =
+  | { kind: "idle" }
+  | { kind: "preparing" }
+  // continuing: the flight an earlier, stopped upload made, and how many photos it already had
+  | { kind: "uploading"; done: number; retry?: number; continuing?: { name: string; had: number } }
+  | { kind: "starting" }
+  | { kind: "error"; message: string };
 
 export default function UploadPage() {
   const router = useRouter();
@@ -112,7 +138,10 @@ export default function UploadPage() {
 
   // the farmer's (only) field is the usual choice; a new field only when there is none
   const fieldId = fieldChoice ?? (fields && fields.length > 0 ? fields[0].id : "__new__");
-  const busy = phase.kind === "uploading" || phase.kind === "starting";
+  const busy = phase.kind === "preparing" || phase.kind === "uploading" || phase.kind === "starting";
+  // set at once on the first press: a second press (a double click) before the
+  // button has turned grey must not start a second upload into a second flight
+  const startedRef = useRef(false);
   const photos = folder ? folder.groups.filter((g) => ticked.has(g.key)).flatMap((g) => g.files) : files;
   const totalBytes = photos.reduce((n, f) => n + f.size, 0);
   const folderDays = folder ? [...new Set(folder.groups.map((g) => g.day).filter((d): d is string => !!d))] : [];
@@ -147,33 +176,45 @@ export default function UploadPage() {
   const plan = useFileCheck(planFile, fieldId, (file) => api.checkBoundaryFile(file, fieldId !== "__new__" ? fieldId : undefined));
 
   const start = async () => {
+    if (startedRef.current) return; // a second press while the first one gets going
     if (!photos.length) return setPhase({ kind: "error", message: "Choose the photos of the flight first." });
     if (gcpFile && (gcp.error || gcp.checking))
       return setPhase({ kind: "error", message: "Fix or remove the ground control points file first." });
     if (planFile && (plan.error || plan.checking))
       return setPhase({ kind: "error", message: "Fix or remove the flight plan first." });
+    if (fieldId === "__new__" && !newFieldName.trim())
+      return setPhase({ kind: "error", message: "Give the new field a name." });
+    startedRef.current = true;
+    setPhase({ kind: "preparing" }); // the button turns grey now, not after the flight is made
     try {
       let targetFieldId = fieldId;
       if (fieldId === "__new__") {
-        if (!newFieldName.trim()) return setPhase({ kind: "error", message: "Give the new field a name." });
         const field = await api.createField(newFieldName.trim(), crop, isStaff && ownerId ? ownerId : undefined);
         targetFieldId = field.id;
-        setFieldChoice(field.id);
+        setFieldChoice(field.id); // pressing Upload again after a stop then finds the flight below
       }
-      const survey = await api.createSurvey(
-        targetFieldId,
-        flightName.trim() || `Flight — ${new Date().toLocaleDateString()}`
-      );
+      // an upload of these photos that stopped part-way goes on in its own
+      // flight; a new field has none
+      const earlier = fieldId === "__new__" ? null : await unfinishedUpload(fieldId, photos);
+      const survey =
+        earlier?.survey ??
+        (await api.createSurvey(targetFieldId, flightName.trim() || `Flight — ${new Date().toLocaleDateString()}`));
+      const have = earlier?.have ?? new Set<string>();
+      const toSend = photos.filter((f) => !have.has(f.name));
+      const had = photos.length - toSend.length;
+      const continuing = earlier ? { name: earlier.survey.name, had } : undefined;
 
       // a whole flight is hundreds of files: batches keep each request small
-      // and let an interrupted upload resume (already-received files are skipped)
-      setPhase({ kind: "uploading", done: 0 });
+      // (the backend also skips a file it already has, same name and size)
+      setPhase({ kind: "uploading", done: had, continuing });
       const received: SurveyImage[] = [];
-      for (let i = 0; i < photos.length; i += UPLOAD_BATCH_SIZE) {
-        const batch = photos.slice(i, i + UPLOAD_BATCH_SIZE);
-        const done = i;
-        received.push(...(await sendBatch(survey.id, batch, (n) => setPhase({ kind: "uploading", done, retry: n }))));
-        setPhase({ kind: "uploading", done: Math.min(photos.length, i + batch.length) });
+      for (let i = 0; i < toSend.length; i += UPLOAD_BATCH_SIZE) {
+        const batch = toSend.slice(i, i + UPLOAD_BATCH_SIZE);
+        const done = had + i;
+        received.push(
+          ...(await sendBatch(survey.id, batch, (n) => setPhase({ kind: "uploading", done, retry: n, continuing })))
+        );
+        setPhase({ kind: "uploading", done: had + Math.min(toSend.length, i + batch.length), continuing });
       }
       qc.invalidateQueries({ queryKey: ["fields"] });
       qc.invalidateQueries({ queryKey: ["surveys"] });
@@ -209,6 +250,8 @@ export default function UploadPage() {
       router.push(`/surveys/${survey.id}${problems.size ? `?${problems}` : ""}`);
     } catch (err) {
       setPhase({ kind: "error", message: (err as Error).message });
+    } finally {
+      startedRef.current = false;
     }
   };
 
@@ -498,13 +541,21 @@ export default function UploadPage() {
                 : `Uploading ${phase.done} of ${photos.length} (${pct}%)…`
               : phase.kind === "starting"
                 ? "Starting the map…"
-                : "Upload"}
+                : phase.kind === "preparing"
+                  ? "Getting ready…"
+                  : "Upload"}
           </Button>
 
           {phase.kind === "uploading" && (
             <div className="h-2 w-full overflow-hidden rounded-full bg-surface-2">
               <div className="h-full bg-brand transition-all" style={{ width: `${pct}%` }} />
             </div>
+          )}
+          {phase.kind === "uploading" && phase.continuing && (
+            <p className="text-xs text-muted-foreground">
+              Carrying on the upload that stopped, in the flight &ldquo;{phase.continuing.name}&rdquo;:{" "}
+              {phase.continuing.had} of these photos had already arrived and are not sent again.
+            </p>
           )}
 
           {phase.kind === "error" && <div className="text-sm text-problem">{phase.message}</div>}
