@@ -3,7 +3,7 @@
 (app/services/band_ortho_service.py), then everything that depends on them:
 
   1. band_green/red/red_edge/nir, ndvi/ndre/gndvi, false_color, alignment_check
-     GeoTIFFs + band_ortho_qa.json in data/surveys/<id>/outputs/
+     GeoTIFFs + band_ortho_qa.json in the flight's results folder (results_service)
   2. their XYZ tile pyramids for the viewer
   3. the GCP targets and the field boundary that takes them in
   4. a fresh analysis on the aligned NDVI, with every frame re-measured

@@ -239,6 +239,18 @@ class SurveyAssetsAvailability(BaseModel):
     dsm: bool
     vector_overlays: bool = False
     detailed_map: bool = False  # an OpenDroneMap run is imported: making it again replaces it
+    report: bool = False  # that run's PDF report (GET /api/surveys/{id}/report)
+
+
+class CroppedMapOut(BaseModel):
+    """A copy of one of the flight's maps cut along the field outline (crop_service)."""
+
+    kind: str  # detailed | quick
+    layer: str  # RGB, NIR, RED_EDGE, NDVI, ...
+    filename: str  # GET /api/surveys/{id}/cropped/{filename}
+    folder: str
+    size_bytes: int
+    made_at: datetime
 
 
 class DetectionZoneOut(BaseModel):

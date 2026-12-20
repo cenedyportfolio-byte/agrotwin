@@ -19,8 +19,10 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import math
 import re
+import shutil
 from dataclasses import dataclass, field
 
 NAME_COLS = ("name", "id", "point", "pointname", "pointid", "label", "target", "gcp", "station", "pt", "description")
@@ -284,3 +286,27 @@ def check_near(points: list[SurveyedPoint], lat: float, lon: float, limit_m: flo
         where = f"{d / 1000:.0f} km" if d < 1_000_000 else "very far"
         raise GcpFileError(f"{far.name} is {where} from where the photos were taken — check the coordinate "
                            "system (EPSG code) and that latitude and longitude are not swapped.")
+
+
+def attach(db, survey, parsed: GcpFile, raw: bytes, filename: str, rtk: bool) -> None:
+    """Makes `parsed` the flight's surveyed points, in place of earlier ones,
+    and keeps the file with the flight (OpenDroneMap reads its own format from there)."""
+    from app import models
+    from app.services import storage_service
+
+    for old in [g for g in survey.gcps if g.source == "surveyed"]:
+        db.delete(old)
+    for p in parsed.points:
+        db.add(models.GroundControlPoint(survey_id=survey.id, name=p.name, lat=p.lat, lon=p.lon,
+                                         height_m=p.elevation_m, source="surveyed", rtk=rtk))
+    folder = storage_service.survey_dir(survey.id) / "gcp"
+    if folder.exists():
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True)
+    (folder / ("gcp_list.txt" if parsed.format == "odm" else filename)).write_bytes(raw)
+    (folder / "gcp.json").write_text(json.dumps({
+        "format": parsed.format, "crs": parsed.crs, "rtk": rtk, "notes": parsed.notes,
+        "odm_observations": parsed.odm_observations,
+        "points": [{"name": p.name, "lat": p.lat, "lon": p.lon, "elevation_m": p.elevation_m} for p in parsed.points],
+        "filename": filename,
+    }, indent=2))

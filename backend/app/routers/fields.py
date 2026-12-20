@@ -1,4 +1,3 @@
-import json
 import shutil
 from pathlib import Path
 
@@ -190,19 +189,7 @@ def attach_boundary_file(field_id: str, file: UploadFile, db: Session = Depends(
     raw = file.file.read()
     boundary = _read_flight_plan(raw, field)
 
-    folder = _flight_plan_dir(field.id)
-    shutil.rmtree(folder, ignore_errors=True)
-    folder.mkdir(parents=True, exist_ok=True)
-    name = Path(file.filename or "flight_plan.kmz").name[:120]
-    suffix = ".kmz" if raw[:4] == b"PK\x03\x04" else ".kml"
-    (folder / f"flight_plan{suffix}").write_bytes(raw)
-
-    field.boundary_geojson = json.dumps(boundary.geometry)
-    field.area_hectares = boundary.area_hectares
-    field.center_lat = boundary.center_lat
-    field.center_lon = boundary.center_lon
-    field.boundary_source = FLIGHT_PLAN
-    field.boundary_file = name
+    boundary_file_service.attach(field, boundary, raw, file.filename or "flight_plan.kmz")
     db.commit()
     rechecking = _recheck_crop_health(db, field)
     db.refresh(field)

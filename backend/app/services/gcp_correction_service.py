@@ -10,10 +10,10 @@ than the map itself, so those points are only compared.
 The correction rewrites the georeferencing of every detailed raster
 (orthophoto, elevation, band and index maps) — not their pixels, so nothing
 is resampled — and moves the detected targets with it. The original
-georeferencing is kept in outputs/gcp_correction.json, so the correction is
+georeferencing is kept next to it in gcp_correction.json, so the correction is
 always computed from, and can be undone to, the map as it was made: replacing
 or removing the GCP file, or rebuilding the band maps, starts from there.
-The outcome, point by point, goes to outputs/gcp_check.json for the flight page.
+The outcome, point by point, goes to gcp_check.json there, for the flight page.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 
 from app import models
 from app.config import settings
+from app.services import results_service
 
 log = logging.getLogger(__name__)
 
@@ -139,7 +140,7 @@ def match(q: np.ndarray, p: np.ndarray) -> tuple[list[tuple[int, int]], Similari
 
 
 def _outputs(survey: models.Survey) -> Path:
-    return settings.surveys_dir / survey.id / "outputs"
+    return results_service.outputs_dir(survey)
 
 
 def _state_path(survey: models.Survey) -> Path:

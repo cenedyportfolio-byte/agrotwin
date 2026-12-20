@@ -47,6 +47,8 @@ class Settings(BaseSettings):
     raw_data_root: Path = _default_raw_data_root()
     uploads_dir: Path = DATA_DIR / "uploads"
     surveys_dir: Path = DATA_DIR / "surveys"
+    # each flight's maps, in <date>_<user>_<number>_<flight name>/ (results_service)
+    results_dir: Path = DATA_DIR / "results"
     orthomosaics_dir: Path = DATA_DIR / "orthomosaics"
     multispectral_dir: Path = DATA_DIR / "multispectral"
     models_dir: Path = DATA_DIR / "models"
@@ -107,6 +109,10 @@ class Settings(BaseSettings):
     odm_min_photos: int = 20  # fewer cannot make a map worth hours of processing
     odm_timeout_hours: float = 12.0
     odm_build_3d: bool = True  # also the 3D reality mesh and point cloud for the 3D view
+    odm_report: bool = True  # also OpenDroneMap's PDF report on the map's quality
+    # Copies of every map cut along the field outline, for making datasets
+    # (app/services/crop_service.py): about half as much disk space again as the maps
+    crop_maps: bool = True
     # The detailed-map queue (app/services/queue_service.py). Each map takes most
     # of the GPU and memory for hours: one at a time unless the server has room
     # for more. odm_hours keeps them to quiet hours, e.g. "20-6": a map starts
@@ -178,6 +184,7 @@ for d in (
     settings.data_dir,
     settings.uploads_dir,
     settings.surveys_dir,
+    settings.results_dir,
     settings.orthomosaics_dir,
     settings.multispectral_dir,
     settings.models_dir,

@@ -279,7 +279,7 @@ When the job has finished, `_run` in `backend/app/services/job_runner.py` calls 
 | API routes | `POST /api/surveys/{survey_id}/process` (`trigger_processing`). Staff: `POST /api/surveys/{survey_id}/mosaic` (`rebuild_mosaic`, which runs `run_mosaic_job`). |
 | Placing the photos | `backend/app/services/mosaic_service.py`: `parse_dewarp` (DJI lens data), `image_heading_deg`, `utm_epsg_for`, `_GpuCompositor` (draws the map in GPU memory) |
 | GPU helpers | `backend/app/services/gpu.py`: `cuda_torch`, `prefetch`, `release_gpu_memory` |
-| Saved in | `data/surveys/<survey id>/outputs/`: `orthomosaic_quick.tif`, `ndvi_quick.tif`, `ndre_quick.tif`, `gndvi_quick.tif`. Tiles: `data/field-files/tiles/<survey id>/`. |
+| Saved in | `data/results/<date>_<user>_<number>_<flight name>/` (6.6): `orthomosaic_quick.tif`, `ndvi_quick.tif`, `ndre_quick.tif`, `gndvi_quick.tif`. Tiles: `data/field-files/tiles/<survey id>/`. |
 | Tests | `backend/tests/test_mosaic_service.py`, `test_quick_tiles.py`, `test_progress.py`, `test_db_locks.py` |
 
 ### 3.9 Detailed map (OpenDroneMap)
@@ -306,8 +306,9 @@ The job is `run_detailed_pipeline` in `backend/app/services/processing_service.p
 | Switched on or off | `odm_service.detailed_maps_status` and `docker_gpu_check`, checked when the backend starts (`backend/app/main.py`) |
 | Getting a machine ready | `backend/scripts/odm_ready.py` (run by `setup.sh` and `setup.ps1`) |
 | Importing a run made elsewhere | `backend/scripts/import_odm.py` |
-| Settings | `AGROTWIN_ODM_ENABLED`, `AGROTWIN_ODM_IMAGE` (`opendronemap/odm:gpu` on an NVIDIA machine), `AGROTWIN_ODM_GPUS`, `AGROTWIN_ODM_MIN_PHOTOS` (20), `AGROTWIN_ODM_TIMEOUT_HOURS` (12), `AGROTWIN_ODM_WORKERS` (1), `AGROTWIN_ODM_HOURS`, `AGROTWIN_ODM_BUILD_3D` |
-| Saved in | `data/surveys/<survey id>/odm/` (the OpenDroneMap project, with its log `agrotwin_odm.log`). Maps: `data/surveys/<survey id>/outputs/orthomosaic_odm.tif`, `dsm_odm.tif`, `dtm_odm.tif`. 3D: `data/field-files/models/<survey id>/odm-model/` and `odm-points/`. |
+| Settings | `AGROTWIN_ODM_ENABLED`, `AGROTWIN_ODM_IMAGE` (`opendronemap/odm:gpu` on an NVIDIA machine), `AGROTWIN_ODM_GPUS`, `AGROTWIN_ODM_MIN_PHOTOS` (20), `AGROTWIN_ODM_TIMEOUT_HOURS` (12), `AGROTWIN_ODM_WORKERS` (1), `AGROTWIN_ODM_HOURS`, `AGROTWIN_ODM_BUILD_3D`, `AGROTWIN_ODM_REPORT` (on) |
+| The report (PDF) | OpenDroneMap's `report.pdf`, kept as `odm_report.pdf` with the maps: `odm_service.can_report`, `_import_report`, `report_asset`. `GET /api/surveys/{survey_id}/report`; the "Map report" button in `frontend/app/surveys/[id]/page.tsx`. If only the report fails, the map is kept. |
+| Saved in | `data/surveys/<survey id>/odm/` (the OpenDroneMap project, with its log `agrotwin_odm.log`). Maps, in `data/results/<date>_<user>_<number>_<flight name>/` (6.6): `orthomosaic_odm.tif`, `dsm_odm.tif`, `dtm_odm.tif`. 3D: `data/field-files/models/<survey id>/odm-model/` and `odm-points/`. |
 | Tests | `backend/tests/test_odm_service.py` |
 
 ### 3.10 Crop-health maps from the band cameras
@@ -323,8 +324,25 @@ The job is `run_detailed_pipeline` in `backend/app/services/processing_service.p
 | One photo's index, one band photo | `GET /api/surveys/{survey_id}/frames/{frame_key}/index/{index}`, `GET /api/surveys/{survey_id}/images/{image_id}/display` |
 | Run by hand | `backend/scripts/build_band_orthos.py` |
 | Viewer layers | `ndvi`, `ndre`, `gndvi`, `bandGreen`, `bandRed`, `bandRedEdge`, `bandNir`, `falseColor` (`frontend/lib/digitalTwinStore.ts`, `frontend/components/cesium/LayerControls.tsx`) |
-| Saved in | `data/surveys/<survey id>/outputs/`, with the quality report `band_ortho_qa.json`. Tiles: `data/field-files/tiles/<survey id>/`. |
+| Saved in | `data/results/<date>_<user>_<number>_<flight name>/` (6.6), with the quality report `band_ortho_qa.json`. Tiles: `data/field-files/tiles/<survey id>/`. |
 | Tests | `backend/tests/test_band_ortho.py`, `backend/tests/test_camera_model.py` |
+
+#### Cropped copies for datasets
+
+**What it does.** After each map, the app also saves copies cut along the field outline (the green line on the field map), for making datasets such as the weed-detection one. The full maps, the field map and the crop-health percentages don't change. Each flight is cut along its own outline: around its photo positions and its ground targets (RTK points too), or the flight plan's area when the field has one (3.5). On the flight page, staff see a small picture of each copy and download the files one by one, or all of them in one ZIP.
+
+| Part | Code |
+|---|---|
+| Cutting | `backend/app/services/crop_service.py`: `crop_survey`, `crop_raster`, `crop_after_map`, `out_of_date`. The line: `survey_service.flight_outline`. |
+| When | At the end of every job that makes or moves a map (`processing_service._analyze_and_crop`), and when a field with cropped flights gets a new outline (`run_analysis_job`). Flights from before this: with the button (`run_crop_job`). |
+| Pictures | `crop_service.preview`: made with the copy, or when somebody looks at one that has none yet. Kept in `data/cache/asset_previews/`. |
+| The ZIP | `crop_service.archive_files` and `backend/app/services/zip_stream.py`. It is made while it is sent, so it takes no space on the server. |
+| Card on the flight page (staff) | `frontend/components/surveys/CroppedMapsCard.tsx` |
+| API routes (staff) | `POST /api/surveys/{survey_id}/crop`, `GET /api/surveys/{survey_id}/cropped`, `GET /api/surveys/{survey_id}/cropped.zip`, `GET /api/surveys/{survey_id}/cropped/{filename}`, `GET /api/surveys/{survey_id}/cropped/{filename}/preview` |
+| Setting | `AGROTWIN_CROP_MAPS` (on). The copies take about half as much disk space again as the maps. |
+| Saved in | `Cropped_Detailed/` and `Cropped_Quick/` in the flight's maps folder (6.6): `RGB_Detailed.tif`, `NIR_Detailed.tif`, `NDVI_Quick.tif` and so on, with `boundary.geojson`, the line. They aren't survey assets, so the viewer never shows them. |
+| Not in the quick map | The single bands (green, red, red edge, near-infrared): only the detailed map has them. |
+| Tests | `backend/tests/test_crop_service.py` |
 
 ### 3.11 Ground control points (GCPs)
 
@@ -336,7 +354,7 @@ The job is `run_detailed_pipeline` in `backend/app/services/processing_service.p
 | Targets in the viewer | `frontend/components/cesium/GcpLayer.tsx`, `frontend/components/cesium/GcpPanel.tsx` |
 | API routes | `POST /api/surveys/gcp-file/check`, `POST` and `DELETE /api/surveys/{survey_id}/gcp-file`, `GET /api/surveys/{survey_id}/gcp-check`, `GET /api/surveys/{survey_id}/gcps` |
 | Finding the targets | `backend/app/services/gcp_service.py`: `find_targets`, `detect_in_orthophoto`, `detect_and_store`, `refine_target` |
-| Reading the GCP file | `backend/app/services/gcp_file_service.py`: `parse`, `check_near` |
+| Reading the GCP file | `backend/app/services/gcp_file_service.py`: `parse`, `check_near`, `attach` |
 | Moving the map onto the points | `backend/app/services/gcp_correction_service.py`: `match`, `fit`, `align`, `restore`, `load_report`. The job is `run_gcp_job` in `processing_service.py`. |
 | GCP file given to OpenDroneMap | `odm_service.farmer_gcp_list` |
 | Run by hand | `backend/scripts/detect_gcps.py` (option `--readings ../cordinate/gcp_readings.csv`) |
@@ -922,7 +940,7 @@ Started by hand, each server prints its log in its own terminal. `run.ps1` write
 
 ### 6.1 Every API route
 
-There are 62 routes. They are all under `/api`.
+There are 68 routes. They are all under `/api`.
 
 Access rules: the `fields`, `surveys` and `analysis` routes need a signed-in user who may see that field and, for farmers, an accepted data agreement. The `queue` routes are for staff. The `users` and `auth` routes check access route by route.
 
@@ -986,6 +1004,12 @@ Access rules: the `fields`, `surveys` and `analysis` routes need a signed-in use
 | `POST /api/surveys/{survey_id}/mosaic` | `rebuild_mosaic` | 3.8 |
 | `POST /api/surveys/{survey_id}/detailed` | `make_detailed_map` | 3.9 |
 | `GET /api/surveys/{survey_id}/availability` | `get_survey_availability` | 3.9 |
+| `GET /api/surveys/{survey_id}/report` | `get_detailed_map_report` | 3.9 |
+| `POST /api/surveys/{survey_id}/crop` | `crop_maps` | 3.10 |
+| `GET /api/surveys/{survey_id}/cropped` | `list_cropped_maps` | 3.10 |
+| `GET /api/surveys/{survey_id}/cropped.zip` | `download_cropped_maps` | 3.10 |
+| `GET /api/surveys/{survey_id}/cropped/{filename}` | `download_cropped_map` | 3.10 |
+| `GET /api/surveys/{survey_id}/cropped/{filename}/preview` | `preview_cropped_map` | 3.10 |
 | `GET /api/surveys/{survey_id}/job` | `get_latest_job` | 3.19 |
 | `GET /api/surveys/{survey_id}/flight-check` | `get_flight_check` | 3.7 |
 | `POST /api/surveys/gcp-file/check` | `check_gcp_file` | 3.11 |
@@ -1048,6 +1072,7 @@ Services in `backend/app/services/`:
 | `boundary_file_service.py` | The field outline from a flight-plan file. | 3.5 |
 | `camera_model.py` | Camera lens model, rotations and surface model, on the GPU. | 3.10 |
 | `county_service.py` | The US county of a position. | 3.20 |
+| `crop_service.py` | Copies of the maps cut along the field outline, for datasets. | 3.10 |
 | `detector_service.py` | Where trained detector models plug in. | 3.13 |
 | `detectors/ultralytics_runner.py` | Runs a YOLO model over the map. | 3.13 |
 | `external_data.py` | Shared background lookups of outside data. | 3.20 |
@@ -1071,6 +1096,7 @@ Services in `backend/app/services/`:
 | `progress.py` | Live progress inside a step. | 3.19 |
 | `queue_service.py` | Place in line, detailed-map hours, the staff queue view. | 3.19 |
 | `rag_service.py` | Searches the farming notes. | 3.21 |
+| `results_service.py` | Names each flight's results folder and says where its maps are. | 6.6 |
 | `satellite_service.py` | Sentinel-2 greenness over the season. | 3.20 |
 | `soil_service.py` | The USDA soil under the field. | 3.20 |
 | `storage_service.py` | Files on disk: safe writes, paths, thumbnails. | 3.6, 3.23 |
@@ -1079,6 +1105,7 @@ Services in `backend/app/services/`:
 | `vision_service.py` | Greenness of RGB photos. | 3.12 |
 | `weather_service.py` | Flight weather and spray weather. | 3.20 |
 | `weed_service.py` | Crop rows, canopy and weed candidates. | 3.13 |
+| `zip_stream.py` | One ZIP of several files, made while it is sent. | 3.10 |
 
 ### 6.3 Backend scripts
 
@@ -1130,7 +1157,8 @@ Every setting in `backend/app/config.py` can be set with an environment variable
 | Data folder | `AGROTWIN_DATA_DIR` moves everything; `AGROTWIN_DATABASE_URL`; the folder settings (`..._DIR`) | 6.6 |
 | Sign-in | `AGROTWIN_SESSION_DAYS` (60), `AGROTWIN_SESSION_COOKIE`, `AGROTWIN_COOKIE_SECURE`, `AGROTWIN_CORS_ORIGINS` | 3.1 |
 | Data agreement | `AGROTWIN_AGREEMENT_FILE` | 3.3 |
-| Detailed map | `AGROTWIN_ODM_ENABLED`, `AGROTWIN_ODM_IMAGE`, `AGROTWIN_ODM_GPUS`, `AGROTWIN_ODM_MIN_PHOTOS`, `AGROTWIN_ODM_TIMEOUT_HOURS`, `AGROTWIN_ODM_WORKERS`, `AGROTWIN_ODM_HOURS`, `AGROTWIN_ODM_BUILD_3D` | 3.9, 3.19 |
+| Detailed map | `AGROTWIN_ODM_ENABLED`, `AGROTWIN_ODM_IMAGE`, `AGROTWIN_ODM_GPUS`, `AGROTWIN_ODM_MIN_PHOTOS`, `AGROTWIN_ODM_TIMEOUT_HOURS`, `AGROTWIN_ODM_WORKERS`, `AGROTWIN_ODM_HOURS`, `AGROTWIN_ODM_BUILD_3D`, `AGROTWIN_ODM_REPORT` | 3.9, 3.19 |
+| Cropped copies of the maps | `AGROTWIN_CROP_MAPS` | 3.10 |
 | Flight check | `AGROTWIN_FLIGHT_...` | 3.7 |
 | Outside data | `AGROTWIN_EXTERNAL_DATA`, `AGROTWIN_WEATHER_ROUND_DEG`, `AGROTWIN_OPEN_METEO_API_KEY`, `AGROTWIN_SOIL_DATA_URL`, `AGROTWIN_STAC_URL`, `AGROTWIN_SATELLITE_MAX_CLOUD`, `AGROTWIN_COUNTIES_FILE`, `AGROTWIN_SPRAY_...` | 3.20 |
 | Ask AI | `AGROTWIN_OLLAMA_BASE_URL`, `AGROTWIN_OLLAMA_MODEL`, `AGROTWIN_OLLAMA_TIMEOUT_S` | 3.21 |
@@ -1152,9 +1180,12 @@ By default this is `data/` in the project folder. `AGROTWIN_DATA_DIR` moves it.
 ```text
 data/
   agrotwin.db                      the database
+  results/<date>_<user>_<number>_<flight name>/
+                                   a flight's maps: *_quick.tif, *_odm.tif, band maps, odm_report.pdf
+    Cropped_Detailed/, Cropped_Quick/   copies cut along the field outline (3.10)
   surveys/<survey id>/
     rgb/                           uploaded photos
-    outputs/                       maps: *_quick.tif, *_odm.tif, band maps, reports
+    outputs/                       maps of flights made before results/ existed
     odm/                           the OpenDroneMap project of the detailed map
     imports/<asset id>/            imported files
   field-files/
@@ -1166,6 +1197,8 @@ data/
   reference/us_counties.json.gz    US county boundaries
   splats/<survey id>/              splat training work files
 ```
+
+**Results folders** look like `2026-06-03_rahman_001_100ft`: the day of the flight, who added it, a number counted per user and day, and the flight's name. The folder is made when the flight's first job starts (`results_service.ensure_folder`) and keeps its name afterwards, also when the flight is renamed. Flights that already had maps in `surveys/<survey id>/outputs/` keep them there.
 
 Photos from DJI mission folders on a drive are registered where they are, not copied. `AGROTWIN_RAW_DATA_ROOT` points to those folders.
 
@@ -1182,6 +1215,7 @@ Photos from DJI mission folders on a drive are registered where they are, not co
 | `test_camera_model.py` | GPU camera geometry | 3.10 |
 | `test_db_locks.py` | Long jobs do not block other users | 3.8, 3.12, 3.19 |
 | `test_flight_check.py` | The flight check | 3.7 |
+| `test_crop_service.py` | The cropped copies: pixels, outline, jobs, pictures, ZIP, API; the full maps stay as they were | 3.10 |
 | `test_gcp_file.py` | Reading GCP files; moving a map onto the points | 3.11 |
 | `test_gcp_service.py` | Finding targets; the outline that takes them in | 3.5, 3.11 |
 | `test_mosaic_service.py` | Quick map geometry | 3.8 |
@@ -1191,6 +1225,7 @@ Photos from DJI mission folders on a drive are registered where they are, not co
 | `test_queue.py` | Detailed-map hours, place in line, the staff view, cancelling | 3.19 |
 | `test_quick_tiles.py` | Keeping the quick map's tiles beside the detailed map | 3.14 |
 | `test_rag_service.py` | Searching the farming notes | 3.21 |
+| `test_results_folder.py` | The results folders' names and numbers; the detailed map's PDF report | 3.9, 6.6 |
 | `test_storage_paths.py` | Stored paths after the project moves | 4.4 |
 | `test_tile_splats_spz.py` | The splat file writer | 3.17 |
 | `test_weed_service.py` | Rows, canopy and weed candidates | 3.13 |

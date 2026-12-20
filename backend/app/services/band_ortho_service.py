@@ -27,7 +27,7 @@ adjustment (~4 px reprojection on the survey's GCP targets), and the DSM.
 3. Radiometry: multispectral_service.BandCalibration (DJI's M3M workflow as
    ODM implements it), applied on the GPU.
 
-Outputs (SurveyAssets, source=SOURCE), data/surveys/<id>/outputs/:
+Outputs (SurveyAssets, source=SOURCE), data/results/<flight>/ (results_service):
   band_green|band_red|band_red_edge|band_nir  uint16 relative reflectance (scale tag), 0 = nodata
   ndvi|ndre|gndvi                             float32 index, NaN = nodata
   false_color                                 uint8 colour-infrared (NIR, Red, Green -> R, G, B)
@@ -967,9 +967,9 @@ def check_gcps_in_bands(survey: models.Survey, paths: dict[str, Path] | None = N
 def update_qa_gcps(survey: models.Survey) -> list[dict] | None:
     """Re-checks the GCPs in the existing band orthophotos and rewrites that
     part of band_ortho_qa.json (after the targets were detected again)."""
-    from app.services.storage_service import survey_dir
+    from app.services.results_service import outputs_dir
 
-    qa_path = survey_dir(survey.id) / "outputs" / "band_ortho_qa.json"
+    qa_path = outputs_dir(survey) / "band_ortho_qa.json"
     if not qa_path.exists():
         return None
     checks = check_gcps_in_bands(survey)
@@ -990,7 +990,7 @@ def build_band_orthos(db: Session, survey: models.Survey, gsd_m: float = DEFAULT
     import rasterio
 
     from app.services.orthomosaic_service import extract_bounds_geojson
-    from app.services.storage_service import survey_dir
+    from app.services.results_service import outputs_dir
 
     geom = odm_geometry(survey)
     if geom is None:
@@ -1036,7 +1036,7 @@ def build_band_orthos(db: Session, survey: models.Survey, gsd_m: float = DEFAULT
     log.info("band ortho: aligned to the photo: %s", alignment)
     t_ortho = time.monotonic() - t0 - t_rig
 
-    out_dir = survey_dir(survey.id) / "outputs"
+    out_dir = outputs_dir(survey)
     paths, stats = _write_products(torch, canvas, best, grid, out_dir, photo, photo_valid)
     valid = torch.isfinite(best)
     qa = {

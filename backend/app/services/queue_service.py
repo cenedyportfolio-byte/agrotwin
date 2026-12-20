@@ -35,6 +35,7 @@ KIND_LABEL = {
     "mosaic": "Map rebuild",
     "analysis": "Crop health check",
     "gcp": "Lining up with surveyed points",
+    "crop": "Cropping the maps",
     "detailed": "Detailed map",
 }
 
@@ -45,6 +46,8 @@ def kind(job: models.ProcessingJob) -> str:
         return "detailed"
     if keys == ps.GCP_STEPS:
         return "gcp"
+    if keys == ps.CROP_STEPS:
+        return "crop"
     if keys == ps.STEPS:
         return "full"
     return "mosaic" if keys == ps.MOSAIC_STEPS else "analysis"

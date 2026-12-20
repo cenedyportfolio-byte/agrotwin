@@ -10,7 +10,9 @@ Every message is written for the pilot or farmer who chose the file.
 from __future__ import annotations
 
 import io
+import json
 import math
+import shutil
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -236,3 +238,19 @@ def check_near(boundary: Boundary, photos: list[tuple[float, float]], field_cent
         if d > FAR_FROM_FIELD_M:
             raise BoundaryFileError(f"This outline is {_distance_text(d)} from this field. Is it the right file?")
 
+
+def attach(field, boundary: Boundary, raw: bytes, filename: str) -> None:
+    """Makes `boundary` the field's outline, in place of the one estimated from
+    the photos or an earlier file, and keeps the file with the field."""
+    folder = flight_plan_dir(field.id)
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True, exist_ok=True)
+    suffix = ".kmz" if raw[:4] == b"PK\x03\x04" else ".kml"
+    (folder / f"flight_plan{suffix}").write_bytes(raw)
+
+    field.boundary_geojson = json.dumps(boundary.geometry)
+    field.area_hectares = boundary.area_hectares
+    field.center_lat = boundary.center_lat
+    field.center_lon = boundary.center_lon
+    field.boundary_source = "flight_plan"
+    field.boundary_file = Path(filename).name[:120]

@@ -5,6 +5,7 @@ import type {
   AskResponse,
   BoundaryFileInfo,
   BoundaryFileResult,
+  CroppedMap,
   DetectorStatus,
   FieldBoundaryResponse,
   FieldOut,
@@ -186,6 +187,8 @@ export const api = {
   triggerProcessing: (surveyId: string) => postJson<ProcessingJob>(`/api/surveys/${surveyId}/process`, undefined),
   rebuildMosaic: (surveyId: string) => postJson<ProcessingJob>(`/api/surveys/${surveyId}/mosaic`, undefined),
   makeDetailedMap: (surveyId: string) => postJson<ProcessingJob>(`/api/surveys/${surveyId}/detailed`, undefined),
+  /** Staff: make the cropped copies of the maps (again); the full maps stay as they are. */
+  cropMaps: (surveyId: string) => postJson<ProcessingJob>(`/api/surveys/${surveyId}/crop`, undefined),
   /** Reads (dryRun) or attaches a GCP file: CSV or OpenDroneMap gcp_list.txt. */
   uploadGcpFile: (surveyId: string, file: File, opts: { rtk: boolean; epsg?: string; dryRun?: boolean }) => {
     const form = new FormData();
@@ -233,5 +236,16 @@ export const api = {
     `/api/surveys/${surveyId}/images/${imageId}/display`,
   frameIndexUrl: (surveyId: string, frameKey: string, index: string) =>
     `/api/surveys/${surveyId}/frames/${encodeURIComponent(frameKey)}/index/${index}`,
+  /** OpenDroneMap's PDF report on the detailed map (a download). */
+  reportUrl: (surveyId: string) => `/api/surveys/${surveyId}/report`,
+  /** Staff: the copies of the maps cut along the field outline. */
+  listCroppedMaps: (surveyId: string) => request<CroppedMap[]>(`/api/surveys/${surveyId}/cropped`),
+  croppedMapUrl: (surveyId: string, filename: string) =>
+    `/api/surveys/${surveyId}/cropped/${encodeURIComponent(filename)}`,
+  /** A small picture of the copy. With its time, so that a new cut is never shown from the browser's cache. */
+  croppedMapPreviewUrl: (surveyId: string, map: CroppedMap) =>
+    `/api/surveys/${surveyId}/cropped/${encodeURIComponent(map.filename)}/preview?v=${encodeURIComponent(map.made_at)}`,
+  /** All the copies in one ZIP. */
+  croppedZipUrl: (surveyId: string) => `/api/surveys/${surveyId}/cropped.zip`,
   assetPreviewUrl: (surveyId: string, assetId: string) => `/api/surveys/${surveyId}/assets/${assetId}/preview`,
 };

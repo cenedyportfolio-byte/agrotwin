@@ -1,10 +1,12 @@
 import json
 import mimetypes
 import shutil
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.orm import Session
 
 from app import auth, models, schemas
@@ -17,6 +19,7 @@ from app.services import (
     multispectral_service,
     processing_service,
     queue_service,
+    results_service,
     storage_service,
 )
 from app.services.metadata_service import extract_image_metadata
@@ -84,6 +87,7 @@ def create_survey(payload: schemas.SurveyCreate, user: models.User = Depends(aut
         name=payload.name,
         drone_model=payload.drone_model,
         status="PENDING",
+        user_name=results_service.display_name(user),
     )
     db.add(survey)
     db.flush()
@@ -292,19 +296,8 @@ def upload_gcp_file(survey_id: str, file: UploadFile, rtk: bool = Form(False), e
     if processing_service.is_running(processing_service.latest_job(survey)):
         raise HTTPException(409, BUSY)
 
-    for old in [g for g in survey.gcps if g.source == "surveyed"]:
-        db.delete(old)
-    for p in parsed.points:
-        db.add(models.GroundControlPoint(survey_id=survey.id, name=p.name, lat=p.lat, lon=p.lon,
-                                         height_m=p.elevation_m, source="surveyed", rtk=rtk))
-    folder = storage_service.survey_dir(survey.id) / "gcp"
-    if folder.exists():
-        shutil.rmtree(folder)
-    folder.mkdir(parents=True)
     file.file.seek(0)
-    (folder / ("gcp_list.txt" if parsed.format == "odm" else _safe_filename(file.filename))).write_bytes(file.file.read())
-    (folder / "gcp.json").write_text(json.dumps({k: v for k, v in out.items() if k != "queued"}
-                                                | {"filename": file.filename}, indent=2))
+    gcp_file_service.attach(db, survey, parsed, file.file.read(), _safe_filename(file.filename), rtk)
     db.commit()
     db.refresh(survey)
     if gcp_correction_service.correctable(survey):
@@ -523,7 +516,7 @@ def delete_survey_asset(survey_id: str, asset_id: str, db: Session = Depends(get
         shutil.rmtree(import_dir)
     else:
         path = asset.path.resolve()
-        if path.is_relative_to(settings.surveys_dir.resolve()):
+        if path.is_relative_to(settings.surveys_dir.resolve()) or path.is_relative_to(settings.results_dir.resolve()):
             path.unlink(missing_ok=True)
     (settings.asset_previews_cache_dir / f"{asset.id}.png").unlink(missing_ok=True)
     db.delete(asset)
@@ -555,7 +548,90 @@ def get_survey_availability(survey_id: str, db: Session = Depends(get_db)):
         dsm="dsm" in asset_types,
         vector_overlays="geojson" in asset_types,
         detailed_map=odm_service.has_detailed_map(survey),
+        report=odm_service.report_asset(survey) is not None,
     )
+
+
+@router.get("/{survey_id}/report")
+def get_detailed_map_report(survey_id: str, db: Session = Depends(get_db)):
+    """OpenDroneMap's PDF report on the detailed map: photos used, area, ground
+    resolution, position errors, photo overlap."""
+    from app.services import odm_service
+
+    survey = _get_survey(db, survey_id)
+    report = odm_service.report_asset(survey)
+    if report is None:
+        raise HTTPException(404, "This flight has no report. One is made with each detailed map.")
+    return FileResponse(report.path, media_type="application/pdf",
+                        filename=f"{survey.results_folder or survey.id}_report.pdf")
+
+
+@router.get("/{survey_id}/cropped", response_model=list[schemas.CroppedMapOut], dependencies=[Depends(auth.require_staff)])
+def list_cropped_maps(survey_id: str, db: Session = Depends(get_db)):
+    """The copies of the flight's maps cut along the field outline (crop_service), for making datasets."""
+    from app.services import crop_service
+
+    out = []
+    for f in crop_service.cropped_files(_get_survey(db, survey_id)):
+        stat = f.path.stat()
+        out.append({"kind": f.kind, "layer": f.layer, "filename": f.path.name, "folder": str(f.path.parent),
+                    "size_bytes": stat.st_size,
+                    "made_at": datetime.fromtimestamp(stat.st_mtime, timezone.utc).replace(tzinfo=None)})
+    return out
+
+
+@router.post("/{survey_id}/crop", response_model=schemas.ProcessingJobOut, status_code=202,
+             dependencies=[Depends(auth.require_staff)])
+def crop_maps(survey_id: str, db: Session = Depends(get_db)):
+    """Queues the cropped copies of the maps the flight has, again. The full maps are not changed."""
+    survey = _get_survey(db, survey_id)
+    try:
+        job = job_runner.enqueue(db, survey, processing_service.CROP_STEPS, processing_service.run_crop_job)
+    except job_runner.JobAlreadyRunning as exc:
+        raise HTTPException(409, BUSY) from exc
+    return processing_service.job_to_dict(job)
+
+
+@router.get("/{survey_id}/cropped.zip", dependencies=[Depends(auth.require_staff)])
+def download_cropped_maps(survey_id: str, db: Session = Depends(get_db)):
+    """All the flight's cropped maps in one ZIP, made while it is sent."""
+    from app.services import crop_service
+    from app.services.zip_stream import ZipStream
+
+    survey = _get_survey(db, survey_id)
+    files = crop_service.archive_files(survey)
+    if not files:
+        raise HTTPException(404, "This flight has no cropped maps yet")
+    archive = ZipStream(files)
+    name = quote(f"{results_service.label(survey)}_cropped.zip")
+    db.close()  # sending can take many minutes: no database connection stays taken through it
+    return StreamingResponse(archive, media_type="application/zip", headers={
+        "Content-Length": str(archive.size), "Content-Disposition": f"attachment; filename*=utf-8''{name}"})
+
+
+def _get_cropped_map(survey: models.Survey, filename: str):
+    from app.services import crop_service
+
+    found = next((f for f in crop_service.cropped_files(survey) if f.path.name == filename), None)
+    if found is None:
+        raise HTTPException(404, "This flight has no such cropped map")
+    return found
+
+
+@router.get("/{survey_id}/cropped/{filename}", dependencies=[Depends(auth.require_staff)])
+def download_cropped_map(survey_id: str, filename: str, db: Session = Depends(get_db)):
+    survey = _get_survey(db, survey_id)
+    found = _get_cropped_map(survey, filename)
+    return FileResponse(found.path, media_type="image/tiff", filename=f"{results_service.label(survey)}_{filename}")
+
+
+@router.get("/{survey_id}/cropped/{filename}/preview", dependencies=[Depends(auth.require_staff)])
+def preview_cropped_map(survey_id: str, filename: str, db: Session = Depends(get_db)):
+    """A small picture of a cropped map, to check the cut without downloading it."""
+    from app.services import crop_service
+
+    found = _get_cropped_map(_get_survey(db, survey_id), filename)
+    return FileResponse(crop_service.preview(survey_id, found), media_type="image/webp")
 
 
 @router.get("/{survey_id}/gcps", response_model=list[schemas.GroundControlPointOut])

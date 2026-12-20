@@ -10,6 +10,7 @@ before this is trusted at larger scale.
 import json
 import math
 import re
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -237,8 +238,8 @@ def ingest_gnss_files_from_directory(db: Session, survey: models.Survey, directo
 
 
 def delete_survey_files(survey: models.Survey) -> None:
-    """Removes what the API wrote for the survey: uploads, quick-mosaic
-    outputs, manual imports and caches. Frames and sidecars registered in
+    """Removes what the API wrote for the survey: uploads, its maps (also in
+    data/results/), manual imports and caches. Frames and sidecars registered in
     place (DJI mission folders on the user's drive) are never touched, and
     neither are the photogrammetry/splat pipeline outputs under data/splats/
     and the field files (settings.field_files_dir/{tiles,models,splats}/<survey_id>/) — those are
@@ -246,37 +247,66 @@ def delete_survey_files(survey: models.Survey) -> None:
     import shutil
 
     from app.config import settings
+    from app.services import results_service
 
     shutil.rmtree(settings.surveys_dir / survey.id, ignore_errors=True)
+    results_service.delete_folder(survey)
     for img in survey.images:
         (settings.thumbs_cache_dir / f"{img.id}.jpg").unlink(missing_ok=True)
         (settings.band_display_cache_dir / f"{img.id}.png").unlink(missing_ok=True)
     for asset in survey.assets:
         (settings.asset_previews_cache_dir / f"{asset.id}.png").unlink(missing_ok=True)
-    for p in settings.index_preview_cache_dir.glob(f"{survey.id}_*.png"):
+    for p in (*settings.index_preview_cache_dir.glob(f"{survey.id}_*.png"),
+              *settings.asset_previews_cache_dir.glob(f"cropped_{survey.id}_*.webp")):
         p.unlink(missing_ok=True)
 
 
 GCP_MARGIN_M = 2.0  # ground control targets stay this far inside the field outline
 
 
+def _estimate_outline(images: list[models.SurveyImage], gcps: list[models.GroundControlPoint] = ()):
+    """The outline around one flight, as compute_boundary_and_area returns it:
+    the convex hull of the camera positions, widened to take in the ground
+    control targets (with GCP_MARGIN_M) when there are any. None without GPS photos."""
+    points = [(img.lon, img.lat) for img in images if img.lat is not None and img.lon is not None]
+    if not points:
+        return None
+    # a handheld GPS reading can be metres off: only targets found in the map and RTK points count
+    extra = [(g.lon, g.lat) for g in gcps if g.source != "surveyed" or g.rtk]
+    return compute_boundary_and_area(points, extra, GCP_MARGIN_M if extra else 0.0)
+
+
+@dataclass(frozen=True)
+class FlightOutline:
+    geometry: dict  # GeoJSON Polygon in longitude/latitude
+    area_hectares: float | None
+    from_flight_plan: bool
+
+
+def flight_outline(survey: models.Survey) -> FlightOutline | None:
+    """The outline of this flight alone. The field's own outline (the green line
+    on the field map) is the same for its latest flight; another flight of the
+    field, at another height, gets its own. With a flight plan: the plan's area."""
+    field = survey.field
+    if field.boundary_source == "flight_plan" and field.boundary_geojson:
+        return FlightOutline(json.loads(field.boundary_geojson), field.area_hectares, True)
+    estimate = _estimate_outline(survey.images, survey.gcps)
+    if estimate is None or estimate[0] is None or estimate[0]["type"] != "Polygon":  # photos in one line: no area
+        return None
+    return FlightOutline(estimate[0], estimate[1], False)
+
+
 def update_field_boundary_from_images(
     db: Session, field: models.Field, images: list[models.SurveyImage], gcps: list[models.GroundControlPoint] = ()
 ) -> None:
-    """Field outline = convex hull of the camera positions, widened to take in
-    the survey's ground control targets (with GCP_MARGIN_M) when it has any.
-    An outline from the flight plan is the real field: it is left as it is."""
+    """The field's outline from a flight (_estimate_outline). An outline from
+    the flight plan is the real field: it is left as it is."""
     if field.boundary_source == "flight_plan":
         return
-    points = [(img.lon, img.lat) for img in images if img.lat is not None and img.lon is not None]
-    if not points:
+    estimate = _estimate_outline(images, gcps)
+    if estimate is None:
         return
-
-    # a handheld GPS reading can be metres off: only targets found in the map and RTK points count
-    extra = [(g.lon, g.lat) for g in gcps if g.source != "surveyed" or g.rtk]
-    boundary, area_ha, center_lat, center_lon = compute_boundary_and_area(
-        points, extra, GCP_MARGIN_M if extra else 0.0
-    )
+    boundary, area_ha, center_lat, center_lon = estimate
     field.boundary_geojson = json.dumps(boundary) if boundary else None
     field.area_hectares = area_ha
     field.center_lat = center_lat

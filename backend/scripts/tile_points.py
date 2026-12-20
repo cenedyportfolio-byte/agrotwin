@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.config import settings  # noqa: E402
 from app.services.pointcloud_service import load_las, tile_points  # noqa: E402
+from app.services.results_service import outputs_dir_of  # noqa: E402
 from scripts.tile_mesh import read_utm_offset  # noqa: E402
 
 
@@ -36,7 +37,7 @@ def main():
     ap.add_argument("--max-points", type=int, default=5_000_000)
     args = ap.parse_args()
     ground_h = None
-    dtm = settings.surveys_dir / args.survey / "outputs" / "dtm_odm.tif"
+    dtm = outputs_dir_of(args.survey) / "dtm_odm.tif"
     if dtm.exists():
         from app import models
         from app.database import SessionLocal

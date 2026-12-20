@@ -126,6 +126,28 @@ def _stretch_rgb(bands: np.ndarray, valid_mask: np.ndarray) -> np.ndarray:
     return np.dstack([*out, alpha])
 
 
+def to_display(bands: np.ndarray, valid_mask: np.ndarray, asset_type: str, dtype: str) -> np.ndarray:
+    """A raster's bands (float, at most the first three; `dtype`: as stored) as
+    an RGBA picture, in the colours its layer has in the app."""
+    band_count, height, width = bands.shape
+    if asset_type == "vegetation_mask" and band_count == 1:
+        # 2 = vegetation (green), 1 = soil/other (transparent), nodata outside
+        veg = valid_mask & (bands[0] >= 1.5)
+        rgba = np.zeros((height, width, 4), dtype=np.uint8)
+        rgba[veg] = (34, 197, 94, 170)
+        return rgba
+    if asset_type in ("ndvi", "ndre", "gndvi") and band_count == 1:
+        return _colorize_index(bands[0], valid_mask)
+    if asset_type == "dsm" and band_count == 1:
+        return _colorize_elevation(bands[0], valid_mask)
+    if dtype == "uint8" and band_count >= 3:
+        # already display-ready (e.g. our own RGB mosaic): no stretch, or colours shift
+        rgb = [np.clip(np.nan_to_num(bands[i], nan=0), 0, 255).astype(np.uint8) for i in range(3)]
+        alpha = np.where(valid_mask, 255, 0).astype(np.uint8)
+        return np.dstack([*rgb, alpha])
+    return _stretch_rgb(bands, valid_mask)
+
+
 def generate_preview_png(path: Path, asset_type: str, max_dim: int = 2048) -> tuple[bytes, tuple[float, float, float, float]]:
     """Reprojects the raster to EPSG:4326 and rasters it to a PNG covering
     exactly (west, south, east, north) — the same bounds stored on the
@@ -164,24 +186,7 @@ def generate_preview_png(path: Path, asset_type: str, max_dim: int = 2048) -> tu
                 resampling=Resampling.nearest if asset_type == "vegetation_mask" else Resampling.bilinear,
             )
 
-    valid_mask = ~np.isnan(dst[0])
-
-    if asset_type == "vegetation_mask" and band_count == 1:
-        # 2 = vegetation (green), 1 = soil/other (transparent), nodata outside
-        veg = valid_mask & (dst[0] >= 1.5)
-        rgba = np.zeros((height, width, 4), dtype=np.uint8)
-        rgba[veg] = (34, 197, 94, 170)
-    elif asset_type in ("ndvi", "ndre", "gndvi") and band_count == 1:
-        rgba = _colorize_index(dst[0], valid_mask)
-    elif asset_type == "dsm" and band_count == 1:
-        rgba = _colorize_elevation(dst[0], valid_mask)
-    elif src_dtype == "uint8" and band_count >= 3:
-        # already display-ready (e.g. our own RGB mosaic): no stretch, or colours shift
-        rgb = [np.clip(np.nan_to_num(dst[i], nan=0), 0, 255).astype(np.uint8) for i in range(3)]
-        alpha = np.where(valid_mask, 255, 0).astype(np.uint8)
-        rgba = np.dstack([*rgb, alpha])
-    else:
-        rgba = _stretch_rgb(dst, valid_mask)
+    rgba = to_display(dst, ~np.isnan(dst[0]), asset_type, src_dtype)
 
     img = Image.fromarray(rgba, mode="RGBA")
     buf = io.BytesIO()

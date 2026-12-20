@@ -10,6 +10,7 @@ ODM (opendronemap/odm) writes into the survey's project folder
     odm_georeferencing/odm_georeferenced_model.laz  dense MVS point cloud
     cameras.json, odm_report/shots.geojson  the camera solution the band
                                             orthophotos are built on
+    odm_report/report.pdf                 its report on the map's quality
 
 The run takes hours on CPU, so it is its own job after the quick map (see
 processing_service.run_detailed_pipeline) and the farmer works with the quick
@@ -40,6 +41,7 @@ from app.services import progress
 log = logging.getLogger(__name__)
 
 SOURCE = "photogrammetry_odm"
+REPORT = "odm_report"  # the asset type of ODM's PDF report
 
 # ODM's stages in order, with what a farmer would call them
 STAGES = [
@@ -238,12 +240,15 @@ def docker_gpu_check() -> tuple[bool, str]:
     return True, f"Docker can use the {name.group(1)}"
 
 
-def odm_args(images: list[models.SurveyImage], gcp: bool = False) -> list[str]:
+def odm_args(images: list[models.SurveyImage], gcp: bool = False, report: bool = True) -> list[str]:
     """ODM options: those of the Ditty Road run that the band orthophotos were
     validated on, with medium point-cloud quality to halve the meshing time;
-    `gcp`: the project has the farmer's gcp_list.txt (targets marked in the photos)."""
+    `gcp`: the project has the farmer's gcp_list.txt (targets marked in the photos);
+    `report`: with the PDF report (can_report), unless AGROTWIN_ODM_REPORT is off."""
     args = ["--dsm", "--dtm", "--orthophoto-resolution", "1", "--dem-resolution", "5",
-            "--feature-quality", "high", "--pc-quality", "medium", "--skip-report", "--optimize-disk-space"]
+            "--feature-quality", "high", "--pc-quality", "medium", "--optimize-disk-space"]
+    if not (report and settings.odm_report):
+        args.append("--skip-report")
     if settings.odm_gpus:
         # the GPU image finds features on the GPU (popsift, "SIFT_GPU") only for
         # plain SIFT; ODM's default, DSP-SIFT, runs on the CPU - verified with
@@ -259,6 +264,15 @@ def odm_args(images: list[models.SurveyImage], gcp: bool = False) -> list[str]:
     if gcp:
         args += ["--gcp", "/datasets/code/gcp_list.txt"]
     return args
+
+
+def can_report(project: Path) -> bool:
+    """Whether ODM can still write its report in this folder. It measures the
+    report's numbers right before it moves the cameras to map coordinates; a run
+    cut off after that without them (one started with --skip-report) cannot get
+    them any more, and ODM then fails at the report, hours later."""
+    osfm = project / "opensfm"
+    return (osfm / "stats" / "stats.json").exists() or not (osfm / "reconstruction.topocentric.json").exists()
 
 
 def farmer_gcp_list(survey: models.Survey) -> Path | None:
@@ -418,6 +432,7 @@ def run(survey: models.Survey, project: Path, args: list[str], on_stage: Callabl
     log.info("odm: %s", " ".join(cmd))
     stage_keys = [k for k, _ in STAGES]
     tail: list[str] = []
+    stage = None
     deadline = time.monotonic() + settings.odm_timeout_hours * 3600
     # line-buffered: the log is live while ODM runs. UTF-8 with replacement:
     # ODM's output must not stop a run over one odd byte (Windows would
@@ -433,7 +448,8 @@ def run(survey: models.Survey, project: Path, args: list[str], on_stage: Callabl
                 tail = (tail + [line.rstrip()])[-40:]
                 m = _STAGE_LINE.search(line)
                 if m and m.group(1) in stage_keys:
-                    i = stage_keys.index(m.group(1))
+                    stage = m.group(1)
+                    i = stage_keys.index(stage)
                     on_stage(i + 1, len(STAGES), STAGES[i][1])
                 if time.monotonic() > deadline:
                     _stop(survey.id)
@@ -446,6 +462,11 @@ def run(survey: models.Survey, project: Path, args: list[str], on_stage: Callabl
             _give_back(project)
             # ODM has ended, however it went: the next run starts clean (run_folder)
             (project / RUNNING_MARK).unlink(missing_ok=True)
+    ortho = project / "odm_orthophoto" / "odm_orthophoto.tif"
+    if code != 0 and stage == "odm_report" and ortho.exists() and (project / "odm_report" / "shots.geojson").exists():
+        # the map itself is finished (hours of work): keep it, without the report
+        log.warning("odm: the report failed (exit %d), the map is kept: %s", code, "\n".join(tail)[-500:])
+        return
     if code != 0:
         text = "\n".join(tail)
         if code == 125:  # docker itself failed: no image, no daemon, a bad option
@@ -459,7 +480,7 @@ def run(survey: models.Survey, project: Path, args: list[str], on_stage: Callabl
                 detail=text[-1500:],
             )
         raise RuntimeError(f"ODM exited with {code}: {text[-1500:]}")
-    if not (project / "odm_orthophoto" / "odm_orthophoto.tif").exists():
+    if not ortho.exists():
         raise RuntimeError("ODM finished without an orthophoto")
 
 
@@ -521,17 +542,34 @@ def _ground_h(dtm_path: Path, field: models.Field) -> float | None:
     return float(np.median(vals)) if vals else None
 
 
+def report_asset(survey: models.Survey) -> models.SurveyAsset | None:
+    """The PDF report of the flight's detailed map, when there is one."""
+    return next((a for a in survey.assets if a.asset_type == REPORT and a.path.is_file()), None)
+
+
+def _import_report(db: Session, survey: models.Survey, src: Path, dst: Path) -> None:
+    if src.exists():
+        shutil.copy2(src, dst)
+        _register(db, survey, REPORT, dst, "pdf", None)
+        return
+    # made without one: an earlier map's report does not describe this map
+    for old in [a for a in survey.assets if a.asset_type == REPORT]:
+        old.path.unlink(missing_ok=True)
+        db.delete(old)
+
+
 def import_run(db: Session, survey: models.Survey, odm: Path | None = None, *, tiles: bool = True,
                mesh: bool = True) -> None:
-    """Registers a finished ODM run's orthophoto, DSM and DTM (and, with
+    """Registers a finished ODM run's orthophoto, DSM, DTM and report (and, with
     `mesh`, the reality mesh and point cloud tiled for the 3D view), then
     builds the map tile pyramids. The band orthophotos and GCP targets are
     processing_service.build_photogrammetry_products' job."""
     from app.services.orthomosaic_service import extract_bounds_geojson
+    from app.services.results_service import outputs_dir
     from app.services.tile_service import build_survey_tiles
 
     odm = odm or project_dir(survey.id)
-    out = settings.surveys_dir / survey.id / "outputs"
+    out = outputs_dir(survey)
     out.mkdir(parents=True, exist_ok=True)
     rasters = {
         "orthomosaic": odm / "odm_orthophoto" / "odm_orthophoto.tif",
@@ -545,6 +583,7 @@ def import_run(db: Session, survey: models.Survey, odm: Path | None = None, *, t
         dst = out / f"{asset_type}_odm.tif"
         shutil.copy2(src, dst)
         _register(db, survey, asset_type, dst, "tif", extract_bounds_geojson(dst))
+    _import_report(db, survey, odm / "odm_report" / "report.pdf", out / "odm_report.pdf")
 
     db.commit()  # the mesh and point-cloud tiling below takes minutes: don't hold the write lock
     ground_h = _ground_h(rasters["dtm"], survey.field) if rasters["dtm"].exists() else None

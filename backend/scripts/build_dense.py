@@ -20,7 +20,7 @@ Dense geometry source (--source):
                 <field files>/models/<survey_id>/points/
        dsm      digital surface model GeoTIFF (UTM, --dsm-gsd m/px): the
                 upper envelope of the dense cloud — ground + crop + trees
-                data/surveys/<survey_id>/outputs/dsm.tif  (asset type "dsm")
+                dsm.tif in the flight's results folder  (asset type "dsm")
        mesh     2.5D terrain mesh from the DSM, textured with the RGB quick
                 mosaic (glTF baseColorTexture, unlit) -> 3D Tiles glb
                 <field files>/models/<survey_id>/mesh/
@@ -498,13 +498,17 @@ def main():
 
     points_dir = MODELS_DIR / args.survey / "points"
     build_points(pos, col, meta, ground_y, points_dir, args.voxel)
-    dsm_path = AGROTWIN / "data" / "surveys" / args.survey / "outputs" / "dsm.tif"
+    sys.path.insert(0, str(AGROTWIN / "backend"))
+    from app.services.results_service import outputs_dir_of
+
+    outputs = outputs_dir_of(args.survey)
+    dsm_path = outputs / "dsm.tif"
     epsg = build_dsm(pos, meta, dsm_path, args.dsm_gsd)
     dtm_path = build_dtm(dsm_path, dsm_path.with_name("dtm.tif"), args.dtm_open_m)
     mesh_dir = None
     if not args.skip_mesh:
         mesh_dir = MODELS_DIR / args.survey / "mesh"
-        ortho = AGROTWIN / "data" / "surveys" / args.survey / "outputs" / "orthomosaic_quick.tif"
+        ortho = outputs / "orthomosaic_quick.tif"
         # terrain is meshed from the bare-earth DTM: no tree curtains/spikes
         if build_mesh(dtm_path, ortho, meta, ground_y, mesh_dir, texture_px=args.texture_px) is None:
             mesh_dir = None

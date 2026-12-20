@@ -35,8 +35,8 @@ that in). Documented limits:
   the analysis reads them in 5 m cells, where averaging is the intent
 
 Outputs (registered as SurveyAssets, source="direct_georeferencing"):
-  orthomosaic  uint8 RGB, nodata 0            data/surveys/<id>/outputs/orthomosaic_quick.tif
-  ndvi/ndre/gndvi float32 index, nodata NaN   data/surveys/<id>/outputs/<index>_quick.tif
+  orthomosaic  uint8 RGB, nodata 0            data/results/<flight>/orthomosaic_quick.tif
+  ndvi/ndre/gndvi float32 index, nodata NaN   data/results/<flight>/<index>_quick.tif
 """
 
 import functools
@@ -55,7 +55,7 @@ from sqlalchemy.orm import Session
 from app import models
 from app.services import gpu, progress
 from app.services import multispectral_service as ms
-from app.services import storage_service
+from app.services import results_service
 from app.services.metadata_service import dji_xmp_from_image
 
 log = logging.getLogger(__name__)
@@ -715,7 +715,7 @@ def build_quick_mosaics(db: Session, survey: models.Survey) -> list[models.Surve
     lon0 = float(np.mean([r.lon for r in anchors]))
     lat0 = float(np.mean([r.lat for r in anchors]))
     epsg = utm_epsg_for(lon0, lat0)
-    out_dir = storage_service.survey_dir(survey.id) / "outputs"
+    out_dir = results_service.outputs_dir(survey)
 
     db.commit()  # the gimbal backfill: nothing may hold SQLite's write lock during the GPU work
 

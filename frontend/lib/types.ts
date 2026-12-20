@@ -313,6 +313,18 @@ export interface SurveyAvailability {
   vector_overlays: boolean;
   /** An OpenDroneMap detailed map is imported: making it again replaces it (the current one stays until then). */
   detailed_map?: boolean;
+  /** That detailed map has OpenDroneMap's PDF report (api.reportUrl). */
+  report?: boolean;
+}
+
+/** A copy of one of the flight's maps cut along the field outline, for datasets (backend crop_service). */
+export interface CroppedMap {
+  kind: "detailed" | "quick";
+  layer: string;
+  filename: string;
+  folder: string;
+  size_bytes: number;
+  made_at: string;
 }
 
 export interface DetectionZone {

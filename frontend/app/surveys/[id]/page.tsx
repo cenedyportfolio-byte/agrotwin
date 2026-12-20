@@ -10,13 +10,14 @@ import { AvailabilityChecklist } from "@/components/surveys/AvailabilityChecklis
 import { ImageLightbox } from "@/components/surveys/ImageLightbox";
 import { ImportAssetPanel } from "@/components/surveys/ImportAssetPanel";
 import { ProcessingProgress } from "@/components/surveys/ProcessingProgress";
+import { CroppedMapsCard } from "@/components/surveys/CroppedMapsCard";
 import { GcpCard } from "@/components/surveys/GcpCard";
 import { FlightCheckCard } from "@/components/surveys/FlightCheckCard";
 import { NotAvailable } from "@/components/layout/NotAvailable";
 import { useProcessingJob } from "@/lib/hooks/useProcessingJob";
 import { useMe } from "@/lib/useMe";
 import { groupFrames, METHOD_DESCRIPTION, METHOD_LABEL } from "@/lib/frames";
-import { Globe2, RefreshCw, Loader2, Map, Play, Trash2 } from "lucide-react";
+import { FileText, Globe2, RefreshCw, Loader2, Map, Play, Trash2 } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/button";
 
 export default function SurveyDetailPage({ params }: { params: Promise<{ id: string }> }) {
@@ -171,6 +172,16 @@ export default function SurveyDetailPage({ params }: { params: Promise<{ id: str
                 </Button>
               </>
             )}
+            {availability?.report && (
+              <a
+                href={api.reportUrl(id)}
+                download
+                className={buttonVariants({ variant: "outline", size: "sm", className: "sm:h-10 sm:px-4 sm:py-2 text-xs sm:text-sm" })}
+                title="Download the detailed map's quality report (PDF): photos used, area covered, ground resolution, position errors"
+              >
+                <FileText size={15} /> Map report
+              </a>
+            )}
             {boundary?.field_id && (
               <Link
                 href={`/fields/${boundary.field_id}/digital-twin?survey=${id}`}
@@ -206,6 +217,8 @@ export default function SurveyDetailPage({ params }: { params: Promise<{ id: str
                   : "Making the detailed map — an hour or more; the quick map stays until then"
                 : job.steps[0]?.key === "gcp_align"
                   ? "Lining the map up with your surveyed points"
+                  : job.steps[0]?.key === "crop_maps"
+                  ? "Cropping the maps to the field outline"
                   : job.steps.length > 2
                   ? "Making your field map"
                   : job.steps.length === 2
@@ -240,6 +253,8 @@ export default function SurveyDetailPage({ params }: { params: Promise<{ id: str
         {survey && <FlightCheckCard surveyId={id} photos={survey.image_count} />}
 
         {survey && <GcpCard surveyId={id} busy={busy} initialError={gcpUploadError} />}
+
+        {isStaff && availability?.orthomosaic && <CroppedMapsCard surveyId={id} busy={busy} />}
 
         {availability && isStaff && (
           <div className="rounded-xl border border-border bg-surface p-5">

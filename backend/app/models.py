@@ -118,6 +118,10 @@ class Survey(Base):
     image_count: Mapped[int] = mapped_column(Integer, default=0)
     weather_json: Mapped[str | None] = mapped_column(Text, nullable=True)  # the weather during the flight (weather_service)
     status: Mapped[str] = mapped_column(String, default="PENDING")
+    # who added the flight, and the name of its folder in data/results/ (results_service);
+    # None on flights from before these were stored
+    user_name: Mapped[str | None] = mapped_column(String, nullable=True)
+    results_folder: Mapped[str | None] = mapped_column(String, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
     field: Mapped[Field] = relationship(back_populates="surveys")
@@ -189,7 +193,7 @@ class SurveyAsset(Base):
     id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
     survey_id: Mapped[str] = mapped_column(ForeignKey("surveys.id"))
     asset_type: Mapped[str] = mapped_column(String)
-    # orthomosaic | ndvi | ndre | gndvi | thermal | model3d | pointcloud | tileset | boundary
+    # orthomosaic | ndvi | ndre | gndvi | thermal | model3d | pointcloud | tileset | boundary | odm_report
     file_path: Mapped[str] = mapped_column(String)
     format: Mapped[str | None] = mapped_column(String, nullable=True)
     bounds_geojson: Mapped[str | None] = mapped_column(Text, nullable=True)

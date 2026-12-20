@@ -449,8 +449,7 @@ def analyze_from_raster(
 def _extra_measurements(
     db: Session, survey: models.Survey, field: models.Field, result: models.AnalysisResult, path: Path, method: str
 ) -> dict:
-    from app.services import detector_service, weed_service
-    from app.services.storage_service import survey_dir
+    from app.services import detector_service, results_service, weed_service
 
     metrics: dict = {}
     # row analysis needs the RGB orthomosaic; for an NDVI-based analysis look it up separately
@@ -474,7 +473,7 @@ def _extra_measurements(
             log.exception("row analysis failed")
             metrics["rows"] = {"status": "error", "reason": str(exc)[:200]}
         try:
-            mask_path = survey_dir(survey.id) / "outputs" / "vegetation_mask.tif"
+            mask_path = results_service.outputs_dir(survey) / "vegetation_mask.tif"
             weed_service.write_vegetation_mask(rgb, mask_path)
             _register_output_asset(db, survey, "vegetation_mask", mask_path)
         except Exception as exc:

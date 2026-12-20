@@ -29,6 +29,8 @@ MOSAIC_STEPS = ["generating_orthomosaic", "ai_analysis"]
 ANALYSIS_STEPS = ["ai_analysis"]
 # a GCP file added, replaced or removed: line the detailed map up again
 GCP_STEPS = ["gcp_align", "ai_analysis"]
+# the copies of the maps cut along the field outline, again (crop_service)
+CROP_STEPS = ["crop_maps"]
 # the detailed map, after the quick one (odm_service)
 DETAILED_STEPS = ["odm_prepare", "odm_reconstruction", "odm_import", "odm_bands", "detailed_analysis", "detailed_ready"]
 
@@ -40,6 +42,7 @@ STEP_LABELS = {
     "ai_analysis": "Checking crop health",
     "digital_twin_ready": "Ready",
     "gcp_align": "Lining the map up with your surveyed points",
+    "crop_maps": "Cropping the maps to the field outline",
     "odm_prepare": "Getting the photos ready",
     "odm_reconstruction": "3D reconstruction of the field (the long part)",
     "odm_import": "Drawing the detailed map",
@@ -162,6 +165,9 @@ def queue(db: Session, job: models.ProcessingJob) -> None:
 
 
 def start(db: Session, job: models.ProcessingJob) -> None:
+    from app.services import results_service
+
+    results_service.ensure_folder(db, job.survey)  # before the first map is written
     step = job.current_step
     job.status = STEP_STATUS.get(step, "PROCESSING") if step and step != "images_uploaded" else "PROCESSING"
     job.started_at = utcnow()
@@ -317,8 +323,19 @@ def build_photogrammetry_products(db: Session, survey: models.Survey) -> None:
     db.commit()
 
 
-def run_full_pipeline(db: Session, job: models.ProcessingJob) -> None:
+def _analyze_and_crop(db: Session, survey: models.Survey) -> None:
+    """After a map was made or moved: crop health on it, then its cropped copies."""
+    from app.services import crop_service
     from app.services.analysis_service import analyze_survey
+
+    with progress.part(0.0, 0.7):
+        analyze_survey(db, survey, survey.field)
+    db.commit()
+    with progress.part(0.7, 1.0):
+        crop_service.crop_after_map(db, survey)
+
+
+def run_full_pipeline(db: Session, job: models.ProcessingJob) -> None:
     from app.services.band_ortho_service import SOURCE as BAND_SOURCE
     from app.services.survey_service import update_field_boundary_from_images
 
@@ -336,7 +353,7 @@ def run_full_pipeline(db: Session, job: models.ProcessingJob) -> None:
         build_photogrammetry_products(db, survey)
     _complete(db, job, "generating_orthomosaic")
 
-    analyze_survey(db, survey, survey.field)
+    _analyze_and_crop(db, survey)
     _complete(db, job, "ai_analysis")
 
     captured = [img.captured_at for img in survey.images if img.captured_at]
@@ -349,18 +366,17 @@ def run_full_pipeline(db: Session, job: models.ProcessingJob) -> None:
 
 
 def run_mosaic_job(db: Session, job: models.ProcessingJob) -> None:
-    from app.services.analysis_service import analyze_survey
-
     survey = job.survey
     if not _build_mosaics_and_tiles(db, survey):
         raise FlightProblem("Not enough photos were taken straight down with a GPS position to make a map. "
                             "Fly a mapping (grid) mission with the camera pointing straight down — see How to fly.")
     _complete(db, job, "generating_orthomosaic")
-    analyze_survey(db, survey, survey.field)
+    _analyze_and_crop(db, survey)
     _complete(db, job, "ai_analysis")
 
 
 def run_analysis_job(db: Session, job: models.ProcessingJob) -> None:
+    from app.services import crop_service
     from app.services.analysis_service import analyze_survey
 
     survey = job.survey
@@ -368,6 +384,9 @@ def run_analysis_job(db: Session, job: models.ProcessingJob) -> None:
     if analyze_survey(db, survey, survey.field) is None:
         raise FlightProblem("Too few photos have a GPS position to check the crop. Upload the original photos from "
                             "the drone's memory card — see How to fly.")
+    db.commit()
+    if crop_service.out_of_date(survey):  # the field was given a new outline (routers/fields.py)
+        crop_service.crop_after_map(db, survey)
     _complete(db, job, "ai_analysis")
 
 
@@ -377,7 +396,6 @@ def run_detailed_pipeline(db: Session, job: models.ProcessingJob) -> None:
     orthophotos on its cameras, GCP targets, and the analysis on the best map.
     The quick results stay in place until this succeeds."""
     from app.services import notify_service, odm_service
-    from app.services.analysis_service import analyze_survey
 
     survey = job.survey
     # resume only a run that was cut off; otherwise start clean, next to the
@@ -390,7 +408,7 @@ def run_detailed_pipeline(db: Session, job: models.ProcessingJob) -> None:
         raise FlightProblem(f"Only {len(chosen)} photos have a GPS position — too few for a detailed map.")
     _complete(db, job, "odm_prepare")
 
-    args = odm_service.odm_args(chosen, gcp=(project / "gcp_list.txt").exists())
+    args = odm_service.odm_args(chosen, gcp=(project / "gcp_list.txt").exists(), report=odm_service.can_report(project))
 
     def on_stage(i: int, n: int, words: str) -> None:
         set_step_note(db, job, "odm_reconstruction", f"{words} (stage {i} of {n})")
@@ -410,7 +428,7 @@ def run_detailed_pipeline(db: Session, job: models.ProcessingJob) -> None:
     _complete(db, job, "odm_bands")
 
     db.refresh(survey)
-    analyze_survey(db, survey, survey.field)
+    _analyze_and_crop(db, survey)
     _complete(db, job, "detailed_analysis")
     _complete(db, job, "detailed_ready")
     notify_service.map_ready(survey, detailed=True)
@@ -420,7 +438,6 @@ def run_gcp_job(db: Session, job: models.ProcessingJob) -> None:
     """A GCP file was added, replaced or removed: from the map as it was made,
     line it up with the surveyed points now on file, then check the crop again."""
     from app.services import gcp_correction_service
-    from app.services.analysis_service import analyze_survey
 
     survey = job.survey
     stale = gcp_correction_service.restore(db, survey)
@@ -429,5 +446,19 @@ def run_gcp_job(db: Session, job: models.ProcessingJob) -> None:
     gcp_correction_service.align(db, survey, stale)
     _complete(db, job, "gcp_align")
     db.refresh(survey)
-    analyze_survey(db, survey, survey.field)
+    _analyze_and_crop(db, survey)
     _complete(db, job, "ai_analysis")
+
+
+def run_crop_job(db: Session, job: models.ProcessingJob) -> None:
+    """Cropped copies of the maps the flight has: for a flight from before they
+    were made by themselves, or with a new outline."""
+    from app.services import crop_service
+
+    try:
+        made = crop_service.crop_survey(db, job.survey)
+    except crop_service.CropIncomplete as exc:
+        raise FlightProblem(str(exc), exc.detail) from exc
+    if not made:
+        raise FlightProblem("There is nothing to crop: this flight has no map yet, or no outline around its photos.")
+    _complete(db, job, "crop_maps")

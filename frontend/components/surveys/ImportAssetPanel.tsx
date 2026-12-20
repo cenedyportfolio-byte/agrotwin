@@ -36,6 +36,7 @@ const ASSET_TYPE_LABEL: Record<string, string> = {
   false_color: "False colour (NIR·R·G)",
   alignment_check: "Alignment check (NIR vs photo)",
   vegetation_mask: "Vegetation mask",
+  odm_report: "Map report",
   gnss_timestamp_mrk: "RTK timestamps (.MRK)",
   gnss_ppk_nav: "PPK navigation (.nav)",
   gnss_ppk_obs: "PPK observations (.obs)",

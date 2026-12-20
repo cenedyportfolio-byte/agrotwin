@@ -38,6 +38,7 @@ logging.basicConfig(level=logging.INFO, format="  %(message)s")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.config import settings  # noqa: E402
+from app.services.results_service import outputs_dir_of  # noqa: E402
 
 A, F = 6378137.0, 1 / 298.257223563
 E2 = F * (2 - F)
@@ -232,7 +233,7 @@ def build(survey_id: str, depth: int, tex_px: int, draco: bool, ground_h: float 
     z_ground = np.median(enu[:, 2])
     fz = enu[faces, 2]
     keep = fz.max(1) > z_ground - 15
-    ortho = OrthoBaker(settings.surveys_dir / survey_id / "outputs" / "orthomosaic_odm.tif", lon0, lat0)
+    ortho = OrthoBaker(outputs_dir_of(survey_id) / "orthomosaic_odm.tif", lon0, lat0)
     cen = enu[faces[:, :], :2].mean(1)
     keep &= ortho.coverage(cen)
     faces, cen = faces[keep], cen[keep]
@@ -310,7 +311,7 @@ def main():
     ap.add_argument("--draco", action="store_true", help="KHR_draco_mesh_compression (Cesium 1.145 failed to render these tiles; off by default)")
     args = ap.parse_args()
     ground_h = None
-    dtm = settings.surveys_dir / args.survey / "outputs" / "dtm_odm.tif"
+    dtm = outputs_dir_of(args.survey) / "dtm_odm.tif"
     if dtm.exists():
         from app import models
         from app.database import SessionLocal
