@@ -327,6 +327,22 @@ export interface CroppedMap {
   made_at: string;
 }
 
+/** How much of the computer AgroTwin may use, in % (admins, Settings). */
+export interface ResourceLimits {
+  ram_percent: number;
+  gpu_percent: number;
+  lowest: number;
+  highest: number;
+  /** Chosen on the Settings page; else the server's default. */
+  saved: boolean;
+  ram_total_bytes: number | null;
+  ram_used_bytes: number | null;
+  /** null without an NVIDIA GPU. */
+  gpu_name: string | null;
+  gpu_total_bytes: number | null;
+  gpu_used_bytes: number | null;
+}
+
 export interface DetectionZone {
   id: string;
   type: string;

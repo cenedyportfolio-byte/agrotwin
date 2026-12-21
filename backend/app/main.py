@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
 from app.database import init_db
-from app.routers import analysis, auth, fields, health, queue, surveys, users
+from app.routers import analysis, auth, fields, health, limits, queue, surveys, users
 from app.services import job_runner
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -27,6 +27,7 @@ app.include_router(fields.router)
 app.include_router(surveys.router)
 app.include_router(analysis.router)
 app.include_router(queue.router)
+app.include_router(limits.router)
 
 
 @app.on_event("shutdown")

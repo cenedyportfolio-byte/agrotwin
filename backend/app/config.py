@@ -120,6 +120,11 @@ class Settings(BaseSettings):
     # empty, any time.
     odm_workers: int = 1
     odm_hours: str = ""
+    # How much of the computer AgroTwin may use, in % (app/services/limits.py):
+    # of the RAM and of the GPU's memory, 30 to 95. An admin can change them on
+    # the Settings page; what is saved there (data/limits.json) wins over these.
+    max_ram_percent: int = 90
+    max_gpu_percent: int = 90
 
     # Flight check after an upload (app/services/flight_check_service.py): what
     # is flagged for the next flight. The defaults follow the flight guide

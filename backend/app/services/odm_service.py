@@ -36,7 +36,7 @@ from sqlalchemy.orm import Session
 
 from app import models
 from app.config import NVIDIA_GPU, settings
-from app.services import progress
+from app.services import limits, progress
 
 log = logging.getLogger(__name__)
 
@@ -412,11 +412,36 @@ def odm_copy_is_current(src: Path, dst: Path) -> bool:
         return maker_note_entry(f.read(_HEAD_BYTES)) is None
 
 
-def docker_command(survey_id: str, project: Path, args: list[str]) -> list[str]:
+def docker_command(survey_id: str, project: Path, args: list[str], memory: int | None = None) -> list[str]:
+    """`memory`: the most RAM the container may use, in bytes, with no swap."""
     cmd = ["docker", "run", "--rm", "--name", f"agrotwin-odm-{survey_id}"]
     if settings.odm_gpus:
         cmd += ["--gpus", "all"]
+    if memory:
+        cmd += ["--memory", f"{memory // 2**20}m", "--memory-swap", f"{memory // 2**20}m"]
     return cmd + ["-v", f"{project.resolve()}:/datasets/code", settings.odm_image, "--project-path", "/datasets", *args]
+
+
+LEAST_RAM_BYTES = 2 * 2**30  # with less, OpenDroneMap can't make even a small map
+# what OpenDroneMap prints when it runs out of RAM: a step killed for it (or
+# for the container's limit), C++ or Python failing to get memory
+_OUT_OF_RAM = ("Child returned 137", "std::bad_alloc", "MemoryError", "Cannot allocate memory")
+_OUT_OF_GPU_MEMORY = ("CUDA out of memory", "CUDA error: out of memory", "cudaErrorMemoryAllocation")
+
+
+def ram_for_map() -> int | None:
+    """The RAM the detailed map may use: up to the limit (limits.py), less what
+    is in use now. None where the RAM can't be read (no limit then)."""
+    from app.services.processing_service import FlightProblem
+
+    room = limits.ram_room()
+    if room is not None and room < LEAST_RAM_BYTES:
+        mem = limits.ram()
+        raise FlightProblem(
+            f"Not enough free memory to start the detailed map: {limits.gb(mem.used)} of {limits.gb(mem.total)} GB "
+            f"are in use, and the limit is {limits.get().ram_percent}%. Close other programs, or raise the limit "
+            "in Settings, and make it again.")
+    return room
 
 
 def run(survey: models.Survey, project: Path, args: list[str], on_stage: Callable[[int, int, str], None]) -> None:
@@ -428,7 +453,8 @@ def run(survey: models.Survey, project: Path, args: list[str], on_stage: Callabl
     if shutil.which("docker") is None:
         raise OdmUnavailable("Docker is not installed on this server")
     log_path = project / "agrotwin_odm.log"
-    cmd = docker_command(survey.id, project, args)
+    memory = ram_for_map()
+    cmd = docker_command(survey.id, project, args, memory)
     log.info("odm: %s", " ".join(cmd))
     stage_keys = [k for k, _ in STAGES]
     tail: list[str] = []
@@ -478,6 +504,20 @@ def run(survey: models.Survey, project: Path, args: list[str], on_stage: Callabl
                 "The photos do not overlap enough to build a detailed map (the quick map is still there). Next time, "
                 "fly a mapping mission with 80% front and 75% side overlap — see How to fly.",
                 detail=text[-1500:],
+            )
+        if any(s in text for s in _OUT_OF_GPU_MEMORY):
+            raise FlightProblem(
+                "The detailed map ran out of GPU memory (the quick map is still there). Close programs that use the "
+                "GPU, such as a browser showing the 3D view, and make it again.",
+                detail=f"exit {code}: {text[-1500:]}",
+            )
+        if code == 137 or any(s in text for s in _OUT_OF_RAM):  # 137: killed, here for the memory limit
+            most = f" It could use up to {limits.gb(memory)} GB." if memory else ""
+            raise FlightProblem(
+                f"The detailed map ran out of memory (the quick map is still there).{most} Close other programs, "
+                "or raise the RAM limit in Settings, and make it again. Flights with thousands of photos may need "
+                "more memory than this computer has.",
+                detail=f"exit {code}: {text[-1500:]}",
             )
         raise RuntimeError(f"ODM exited with {code}: {text[-1500:]}")
     if not ortho.exists():

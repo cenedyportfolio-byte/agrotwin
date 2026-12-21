@@ -53,7 +53,7 @@ from PIL import Image
 from sqlalchemy.orm import Session
 
 from app import models
-from app.services import gpu, progress
+from app.services import gpu, limits, progress
 from app.services import multispectral_service as ms
 from app.services import results_service
 from app.services.metadata_service import dji_xmp_from_image
@@ -65,11 +65,7 @@ def _torch_cuda():
     """torch on a CUDA device, or None. The index mosaics' warp-and-accumulate
     is a per-pixel gather — grid_sample on the GPU does it far faster than the
     PIL path, which stays as the fallback for machines without a GPU."""
-    try:
-        import torch
-    except ImportError:
-        return None
-    return torch if torch.cuda.is_available() else None
+    return gpu.cuda_torch()
 
 
 # The RGB grid follows the camera's native GSD (≈ 0.8 cm at 30 m AGL), floored
@@ -78,6 +74,14 @@ def _torch_cuda():
 # the full-detail product; this bound keeps a quick map of a big field in RAM.
 RGB_MIN_GSD_M = 0.01
 RGB_MAX_PIXELS = 500_000_000
+# A map's buffers must fit in the RAM AgroTwin may still take (limits.py), or
+# the map is made coarser. Bytes per map pixel: RGB on the CPU, the picture (3)
+# and each pixel's frame score (4), and a band's copy while it is written (1);
+# the index maps, three sums and the weights (4 each), one result at a time (4)
+# and its mask (1), rounded up.
+RGB_BYTES_PER_PX = 8
+INDEX_BYTES_PER_PX = 24
+MIN_MAP_PIXELS = 25_000_000  # coarser than this is no use: the job waits for memory instead (progress.py)
 RENDER_STRIP_ROWS = 512  # rows of a frame's map window computed at once (bounds per-thread temporaries)
 INDEX_GSD_M = 0.05  # MS bands are 2592 px across ~45 m → ≈ 1.7 cm native
 INDEX_MAX_DIM = 1296
@@ -233,16 +237,17 @@ def _weight_image(w: int, h: int, valid: np.ndarray | None = None) -> np.ndarray
     return wgt.astype(np.float32)
 
 
-def _paste(canvas: np.ndarray, wsum: np.ndarray, img: np.ndarray, M: np.ndarray, t: np.ndarray,
+def _paste(canvas: np.ndarray, wsum: np.ndarray | None, img: np.ndarray, M: np.ndarray, t: np.ndarray,
            G: np.ndarray, gt: np.ndarray, out_gsd: float, valid_src: np.ndarray | None = None) -> None:
-    """Warp `img` (H,W[,C] float32) through pixel->ground->grid and accumulate."""
+    """Warp `img` (H,W[,C] float32) through pixel->ground->grid and accumulate
+    (its weights too, into `wsum`, unless that is None)."""
     h, w = img.shape[:2]
     A = G @ M  # pixel -> grid
     b = G @ t + gt
     corners = np.array([[0, 0], [w, 0], [w, h], [0, h]]) @ A.T + b
     c0, r0 = np.floor(corners.min(axis=0)).astype(int)
     c1, r1 = np.ceil(corners.max(axis=0)).astype(int)
-    H, W = wsum.shape
+    H, W = canvas.shape[:2]
     c0, r0 = max(c0, 0), max(r0, 0)
     c1, r1 = min(c1, W), min(r1, H)
     if c1 <= c0 or r1 <= r0:
@@ -273,7 +278,8 @@ def _paste(canvas: np.ndarray, wsum: np.ndarray, img: np.ndarray, M: np.ndarray,
         for ch in range(img.shape[2]):
             patch = np.asarray(Image.fromarray(np.ascontiguousarray(img[..., ch])).transform(size, Image.AFFINE, coeffs, Image.BILINEAR), dtype=np.float32)
             canvas[r0:r1, c0:c1, ch] += np.where(valid, patch * wpatch, 0)
-    wsum[r0:r1, c0:c1] += np.where(valid, wpatch, 0)
+    if wsum is not None:
+        wsum[r0:r1, c0:c1] += np.where(valid, wpatch, 0)
 
 
 def _paste_gpu(torch, canvas, wsum, img, weight, coeffs, size, c0, r0, c1, r1) -> None:
@@ -313,8 +319,33 @@ def _paste_gpu(torch, canvas, wsum, img, weight, coeffs, size, c0, r0, c1, r1) -
     dst += contrib if canvas.ndim == 3 else contrib[..., 0]
     canvas[r0:r1, c0:c1] = dst.cpu().numpy()
 
-    ws = torch.from_numpy(wsum[r0:r1, c0:c1]).to(dev, torch.float32) + wpatch
-    wsum[r0:r1, c0:c1] = ws.cpu().numpy()
+    if wsum is not None:
+        ws = torch.from_numpy(wsum[r0:r1, c0:c1]).to(dev, torch.float32) + wpatch
+        wsum[r0:r1, c0:c1] = ws.cpu().numpy()
+
+
+def _pixels_that_fit(bytes_per_px: int, most: int | None = None) -> int | None:
+    """The most map pixels whose buffers fit in the RAM AgroTwin may still take
+    (and no more than `most`); None: no limit is known."""
+    room = limits.ram_room()
+    if room is None:
+        return most
+    fit = max(MIN_MAP_PIXELS, room // bytes_per_px)
+    return fit if most is None else min(most, fit)
+
+
+def _grid_that_fits(geoms: dict[str, FrameGeom], gsd: float, bytes_per_px: int, most: int | None = None):
+    """(gsd, E0, N0, W, H): the grid at `gsd`, or coarser where its buffers
+    would not fit in the RAM (or it would have more than `most` pixels)."""
+    E0, N0, W, H = _grid_for(geoms, 1.0, gsd)
+    fit = _pixels_that_fit(bytes_per_px, most)
+    if fit is not None and W * H > fit:
+        coarser = gsd * math.sqrt(W * H / fit)
+        log.info("mosaic: %dx%d px at %.1f cm do not fit (%s GB of RAM left below the limit): %.1f cm instead",
+                 W, H, gsd * 100, limits.gb(limits.ram_room() or 0), coarser * 100)
+        gsd = coarser
+        E0, N0, W, H = _grid_for(geoms, 1.0, gsd)
+    return gsd, E0, N0, W, H
 
 
 def _grid_for(geoms: dict[str, FrameGeom], footprint_scale: float, gsd: float):
@@ -353,11 +384,7 @@ def build_rgb_mosaic(survey: models.Survey, out_path: Path, epsg: int) -> dict |
     if len(geoms) < 3:
         return None
     native = float(np.median([g.agl_m / g.focal_px for g in geoms.values()]))
-    gsd = max(native, RGB_MIN_GSD_M)
-    E0, N0, W, H = _grid_for(geoms, 1.0, gsd)
-    if W * H > RGB_MAX_PIXELS:
-        gsd *= math.sqrt(W * H / RGB_MAX_PIXELS)
-        E0, N0, W, H = _grid_for(geoms, 1.0, gsd)
+    gsd, E0, N0, W, H = _grid_that_fits(geoms, max(native, RGB_MIN_GSD_M), RGB_BYTES_PER_PX, RGB_MAX_PIXELS)
     # JPEG decodes at 1/2, 1/4, 1/8 for free: take the smallest that still resolves the grid
     reduce = max(k for k in (1, 2, 4, 8) if native * k <= gsd)
     G, gt = _ground_to_grid(E0, N0, gsd)
@@ -524,8 +551,8 @@ class _GpuCompositor:
         if torch is None:
             return 0
         gpu.release_gpu_memory()
-        free, _ = torch.cuda.mem_get_info()
-        rows = (free - gpu.GPU_HEADROOM_BYTES - cls.WORKSET_BYTES) // (5 * W)
+        free, total = torch.cuda.mem_get_info()
+        rows = (free - gpu.headroom_bytes(total) - cls.WORKSET_BYTES) // (5 * W)
         return int(rows // cls.BAND_STEP * cls.BAND_STEP) if rows >= cls.BAND_STEP else 0
 
     def add(self, img_u8: np.ndarray, g: FrameGeom, scale: float, G, gt) -> None:
@@ -654,10 +681,10 @@ def build_index_mosaics(survey: models.Survey, out_dir: Path, epsg: int) -> dict
     geoms = _frame_geometry(survey.images, epsg, "NIR")
     if len(geoms) < 3:
         return {}
-    E0, N0, W, H = _grid_for(geoms, 1.0, INDEX_GSD_M)
+    gsd, E0, N0, W, H = _grid_that_fits(geoms, INDEX_GSD_M, INDEX_BYTES_PER_PX)
     canvases = {idx: np.zeros((H, W), np.float32) for idx in ms.INDEX_BANDS}
     wsum = np.zeros((H, W), np.float32)
-    G, gt = _ground_to_grid(E0, N0, INDEX_GSD_M)
+    G, gt = _ground_to_grid(E0, N0, gsd)
     frames: dict[str, dict[str, models.SurveyImage]] = {}
     for r in survey.images:
         frames.setdefault(r.frame_key or r.id, {})[r.band] = r
@@ -679,7 +706,7 @@ def build_index_mosaics(survey: models.Survey, out_dir: Path, epsg: int) -> dict
         for idx, (a_name, b_name) in ms.INDEX_BANDS.items():
             arr = ms._safe_normalized_difference(loaded[a_name], loaded[b_name])
             # accumulate index * weight; all three share one weight canvas, so add it once
-            _paste_shared(canvases[idx], wsum if idx == "ndvi" else None, arr, M, t, G, gt)
+            _paste(canvases[idx], wsum if idx == "ndvi" else None, arr, M, t, G, gt, gsd)
         used += 1
         if used % 50 == 0:
             log.info("index mosaics: %d/%d frames", used, len(geoms))
@@ -688,17 +715,11 @@ def build_index_mosaics(survey: models.Survey, out_dir: Path, epsg: int) -> dict
     valid = wsum > MIN_WEIGHT
     for idx, canvas in canvases.items():
         out = np.full((H, W), np.nan, np.float32)
-        out[valid] = canvas[valid] / wsum[valid]
+        np.divide(canvas, wsum, out=out, where=valid)  # no copies of the canvases, unlike out[valid] = ...
         path = out_dir / f"{idx}_quick.tif"
-        _write_geotiff(path, out, E0, N0, INDEX_GSD_M, epsg, nodata=np.nan)
-        results[idx] = {"path": str(path), "frames": used, "width": W, "height": H, "gsd_m": INDEX_GSD_M}
+        _write_geotiff(path, out, E0, N0, gsd, epsg, nodata=np.nan)
+        results[idx] = {"path": str(path), "frames": used, "width": W, "height": H, "gsd_m": gsd}
     return results
-
-
-def _paste_shared(canvas, wsum, img, M, t, G, gt):
-    """Like _paste but lets three index canvases share one weight accumulation."""
-    dummy = np.zeros_like(canvas) if wsum is None else wsum
-    _paste(canvas, dummy, img, M, t, G, gt, INDEX_GSD_M)
 
 
 def build_quick_mosaics(db: Session, survey: models.Survey) -> list[models.SurveyAsset]:

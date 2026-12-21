@@ -6,6 +6,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { Loader2, LogOut, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { AppShell } from "@/components/layout/AppShell";
+import { LimitsCard } from "@/components/settings/LimitsCard";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { BASEMAPS, activeBasemapId } from "@/lib/basemap";
@@ -16,7 +17,7 @@ const TERRAIN = process.env.NEXT_PUBLIC_TERRAIN === "ellipsoid" ? "ellipsoid" : 
 
 export default function SettingsPage() {
   const basemap = BASEMAPS[activeBasemapId()];
-  const { me, isStaff } = useMe();
+  const { me, isStaff, isAdmin } = useMe();
   const { data: agreement } = useQuery({ queryKey: ["agreement"], queryFn: api.getAgreement });
   const { data: detectors } = useQuery({ queryKey: ["detectors"], queryFn: api.getDetectors, enabled: isStaff });
   const { data: knowledge } = useQuery({
@@ -80,6 +81,8 @@ export default function SettingsPage() {
               <Row label="Database" value="SQLite (local)" />
               <Row label="Authentication" value="Sign-in required (admin · operator · farmer)" />
             </section>
+
+            {isAdmin && <LimitsCard />}
 
             <section className="rounded-xl border border-border bg-surface p-5 text-sm space-y-3">
               <h2 className="font-semibold text-sm">Map sources</h2>

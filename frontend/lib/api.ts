@@ -6,6 +6,7 @@ import type {
   BoundaryFileInfo,
   BoundaryFileResult,
   CroppedMap,
+  ResourceLimits,
   DetectorStatus,
   FieldBoundaryResponse,
   FieldOut,
@@ -238,6 +239,14 @@ export const api = {
     `/api/surveys/${surveyId}/frames/${encodeURIComponent(frameKey)}/index/${index}`,
   /** OpenDroneMap's PDF report on the detailed map (a download). */
   reportUrl: (surveyId: string) => `/api/surveys/${surveyId}/report`,
+  /** Admins: how much of the computer's RAM and GPU memory AgroTwin may use. */
+  getLimits: () => request<ResourceLimits>("/api/limits"),
+  saveLimits: (ramPercent: number, gpuPercent: number) =>
+    request<ResourceLimits>("/api/limits", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ram_percent: ramPercent, gpu_percent: gpuPercent }),
+    }),
   /** Staff: the copies of the maps cut along the field outline. */
   listCroppedMaps: (surveyId: string) => request<CroppedMap[]>(`/api/surveys/${surveyId}/cropped`),
   croppedMapUrl: (surveyId: string, filename: string) =>

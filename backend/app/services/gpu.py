@@ -19,15 +19,15 @@ from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from typing import TypeVar
 
+from app.services import limits
+
 log = logging.getLogger(__name__)
 
 T = TypeVar("T")
 R = TypeVar("R")
 
-# Leave room for the Ollama model (~9.5 GB when loaded) and the desktop.
-GPU_HEADROOM_BYTES = 1_500_000_000
-
 _nvidia_libs_loaded = False
+_fraction: float | None = None  # the share of the GPU's memory torch was last allowed
 
 
 def _preload_nvidia_libs() -> None:
@@ -58,21 +58,37 @@ def _preload_nvidia_libs() -> None:
 
 
 def cuda_torch():
-    """torch with a usable CUDA device, or None."""
+    """torch with a usable CUDA device, or None. torch then refuses this process
+    more of the GPU's memory than the limit (limits.py): also on Windows, whose
+    driver would otherwise move what does not fit into the RAM."""
+    global _fraction
     _preload_nvidia_libs()
     try:
         import torch
     except ImportError:
         return None
-    return torch if torch.cuda.is_available() else None
+    if not torch.cuda.is_available():
+        return None
+    fraction = limits.get().gpu_percent / 100
+    if fraction != _fraction:
+        torch.cuda.set_per_process_memory_fraction(fraction)
+        _fraction = fraction
+    return torch
+
+
+def headroom_bytes(total: int) -> int:
+    """GPU memory to leave free, for other programs (Ask AI's model, the
+    desktop, a browser showing the 3D view): what the limit leaves of `total`."""
+    return total * (100 - limits.get().gpu_percent) // 100
 
 
 def gpu_can_hold(nbytes: int) -> bool:
+    """`nbytes` more fit on the GPU without passing the limit, counting what other programs use."""
     torch = cuda_torch()
     if torch is None:
         return False
-    free, _ = torch.cuda.mem_get_info()
-    return free >= nbytes + GPU_HEADROOM_BYTES
+    free, total = torch.cuda.mem_get_info()
+    return free >= nbytes + headroom_bytes(total)
 
 
 def release_gpu_memory() -> None:

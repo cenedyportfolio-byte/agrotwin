@@ -40,6 +40,7 @@ It was checked against the code on branch `1.1.7g` (commit `0362cba`) on 2026-12
    - 3.23 Flight page and photos
    - 3.24 Dashboard, Settings and the page frame
    - 3.25 How the mobile app is built
+   - 3.26 RAM and GPU limits
 4. Setup, start and deployment
 5. Running AgroTwin by hand, step by step
    - 5.1 What to install first
@@ -278,13 +279,13 @@ When the job has finished, `_run` in `backend/app/services/job_runner.py` calls 
 | Start button and progress on the flight page | `frontend/app/surveys/[id]/page.tsx`, `frontend/components/surveys/ProcessingProgress.tsx`, `frontend/lib/hooks/useProcessingJob.ts` (asks for the progress every 2 seconds) |
 | API routes | `POST /api/surveys/{survey_id}/process` (`trigger_processing`). Staff: `POST /api/surveys/{survey_id}/mosaic` (`rebuild_mosaic`, which runs `run_mosaic_job`). |
 | Placing the photos | `backend/app/services/mosaic_service.py`: `parse_dewarp` (DJI lens data), `image_heading_deg`, `utm_epsg_for`, `_GpuCompositor` (draws the map in GPU memory) |
-| GPU helpers | `backend/app/services/gpu.py`: `cuda_torch`, `prefetch`, `release_gpu_memory` |
+| GPU helpers | `backend/app/services/gpu.py`: `cuda_torch`, `prefetch`, `release_gpu_memory`, `gpu_can_hold` (the GPU share: 3.26) |
 | Saved in | `data/results/<date>_<user>_<number>_<flight name>/` (6.6): `orthomosaic_quick.tif`, `ndvi_quick.tif`, `ndre_quick.tif`, `gndvi_quick.tif`. Tiles: `data/field-files/tiles/<survey id>/`. |
 | Tests | `backend/tests/test_mosaic_service.py`, `test_quick_tiles.py`, `test_progress.py`, `test_db_locks.py` |
 
 ### 3.9 Detailed map (OpenDroneMap)
 
-**What it does.** Makes the survey-grade map with OpenDroneMap (true photogrammetry), in Docker on the NVIDIA GPU. It takes hours. It starts by itself after every quick map, on machines where detailed maps are switched on. It also makes the elevation maps and the 3D model. The quick map stays until the detailed map is finished. A run that was cut off carries on where it stopped.
+**What it does.** Makes the survey-grade map with OpenDroneMap (true photogrammetry), in Docker on the NVIDIA GPU. It takes hours. It starts by itself after every quick map, on machines where detailed maps are switched on. It also makes the elevation maps and the 3D model. The quick map stays until the detailed map is finished. A run that was cut off carries on where it stopped. It may use only the RAM left under the limit when it starts (3.26).
 
 The job is `run_detailed_pipeline` in `backend/app/services/processing_service.py`:
 
@@ -493,7 +494,7 @@ Layers can be switched on and off: the photo map (quick or detailed), NDVI, NDRE
 | API routes | `GET /api/surveys/{survey_id}/job`. Staff: `GET /api/queue`, `POST /api/queue/{job_id}/cancel`. |
 | Running jobs | `backend/app/services/job_runner.py`: `enqueue`, `enqueue_detailed`, `_run`, `recover_interrupted_jobs`, `stop` |
 | Job states and steps | `backend/app/services/processing_service.py`: `create_job`, `start`, `mark_step_complete`, `mark_failed`, `job_progress`, `STEPS`, `STEP_LABELS`, `STEP_WEIGHTS` |
-| Progress inside a step | `backend/app/services/progress.py`: `tracking`, `part`, `report`, `at` |
+| Progress inside a step | `backend/app/services/progress.py`: `tracking`, `part`, `report`, `at`. Jobs wait in `report` while the computer's memory is over the limit (3.26). |
 | Place in line, hours, staff view | `backend/app/services/queue_service.py`: `position`, `hours`, `overview`, `cancel` |
 | Table | `processing_jobs` |
 | Mobile app | `mobile/app/processing/[surveyId].tsx`, `mobile/components/processing/ProcessingProgress.tsx`, `mobile/features/processing/hooks.ts`, `mobile/services/processing.ts`, `mobile/utils/queue.ts` |
@@ -567,7 +568,7 @@ Positions sent for the weather are rounded to about 5 km, so the field itself is
 | Part | Code |
 |---|---|
 | Dashboard ("Your fields", "Spots to check", "Recent flights") | `frontend/app/dashboard/page.tsx` |
-| Settings ("Your account", "This installation", "Map sources", "AI models", "Delete my account") | `frontend/app/settings/page.tsx` |
+| Settings ("Your account", "This installation", "RAM and GPU limits" for admins (3.26), "Map sources", "AI models", "Delete my account") | `frontend/app/settings/page.tsx`, `frontend/components/settings/LimitsCard.tsx` |
 | Page frame and menus | `frontend/components/layout/`: `AppShell.tsx`, `Sidebar.tsx`, `Topbar.tsx`, `MobileBottomNav.tsx`, `MobileNavDrawer.tsx`, `ThemeToggle.tsx`, `NotAvailable.tsx` |
 | Shared buttons, cards and inputs | `frontend/components/ui/` |
 | Data types shared by the pages | `frontend/lib/types.ts` |
@@ -588,6 +589,26 @@ A request goes: screen (`mobile/app/`) → hook (`mobile/features/`, TanStack Qu
 | Error messages | `mobile/services/errors.ts` |
 | Overview | `mobile/README.md` |
 | Tests | `mobile/tests/` (Jest). Run `npm test` in `mobile/`. |
+
+### 3.26 RAM and GPU limits
+
+**What it does.** Keeps AgroTwin from using up the computer's memory, so a big flight can't freeze or restart the computer. An admin sets two limits on the Settings page, from 30 % to 95 % (90 % each by default):
+
+- **RAM: the most of the computer's memory that may be in use**, counting every program. While more is in use, jobs wait at their next progress report (quick maps, band maps, tiles, crop health, cropped copies), and the progress bar says "Waiting for free memory". After 2 minutes the job stops with a message that says why. The quick map also makes its maps coarser when the full size would not fit in the memory that is left; the log says so. A detailed map's Docker container may use only the RAM left under the limit when it starts (`docker run --memory`). With less than 2 GB left it does not start. If it needs more, Docker stops it and the message says it ran out of memory. A running detailed map keeps the amount it started with.
+- **GPU memory: AgroTwin's own share of the GPU's memory.** The quick map, band maps, crop-health checks and trained AI models in the backend may use at most this share (`torch.cuda.set_per_process_memory_fraction`). They work in smaller pieces, or on the CPU, when the GPU has less free than they need plus the rest. The detailed map runs in Docker, where GPU memory can't be limited. If it runs out, it stops with a message.
+
+Where the memory is read: on Windows with `GlobalMemoryStatusEx`; on Linux from `/proc/meminfo` and the cgroup limit (v1 or v2, as in Slurm jobs and containers), whichever is lower; the GPU with `nvidia-smi`. On other systems the RAM limit is not checked. On Windows, Docker Desktop also has its own memory limit for all containers (`%UserProfile%\.wslconfig`).
+
+| Part | Code |
+|---|---|
+| Settings card (admins) | `frontend/components/settings/LimitsCard.tsx` on `frontend/app/settings/page.tsx`. `api.getLimits`, `api.saveLimits` in `frontend/lib/api.ts`. |
+| API routes (admins) | `GET /api/limits` (`get_limits`), `PUT /api/limits` (`set_limits`) in `backend/app/routers/limits.py` |
+| The limits and the readings | `backend/app/services/limits.py`: `get`, `save`, `ram`, `ram_room`, `ram_over`, `gpu`, `status`. Saved in `data/limits.json`. Without that file: `AGROTWIN_MAX_RAM_PERCENT` and `AGROTWIN_MAX_GPU_PERCENT`. |
+| Jobs waiting for memory | `backend/app/services/progress.py`: `report` calls `_mind_memory` (at most once a second; gives up after `MEMORY_WAIT_S`) |
+| The quick map's size | `backend/app/services/mosaic_service.py`: `_pixels_that_fit`, `_grid_that_fits` |
+| The GPU share | `backend/app/services/gpu.py`: `cuda_torch`, `headroom_bytes`, `gpu_can_hold`. Trained AI models: `detectors/ultralytics_runner.py` calls `cuda_torch` first. |
+| The detailed map | `backend/app/services/odm_service.py`: `ram_for_map`, `docker_command(..., memory=)`, and the out-of-memory messages in `run` (exit 137, `_OUT_OF_RAM`, `_OUT_OF_GPU_MEMORY`) |
+| Tests | `backend/tests/test_limits.py`, `test_odm_service.py` (`test_memory_limit`) |
 
 ---
 
@@ -940,9 +961,9 @@ Started by hand, each server prints its log in its own terminal. `run.ps1` write
 
 ### 6.1 Every API route
 
-There are 68 routes. They are all under `/api`.
+There are 70 routes. They are all under `/api`.
 
-Access rules: the `fields`, `surveys` and `analysis` routes need a signed-in user who may see that field and, for farmers, an accepted data agreement. The `queue` routes are for staff. The `users` and `auth` routes check access route by route.
+Access rules: the `fields`, `surveys` and `analysis` routes need a signed-in user who may see that field and, for farmers, an accepted data agreement. The `queue` routes are for staff, the `limits` routes for admins. The `users` and `auth` routes check access route by route.
 
 **`backend/app/routers/auth.py`**
 
@@ -1041,6 +1062,13 @@ Access rules: the `fields`, `surveys` and `analysis` routes need a signed-in use
 | `GET /api/queue` | `get_queue` | 3.19 |
 | `POST /api/queue/{job_id}/cancel` | `cancel_job` | 3.19 |
 
+**`backend/app/routers/limits.py`** (admins only)
+
+| Route | Function | Feature |
+|---|---|---|
+| `GET /api/limits` | `get_limits` | 3.26 |
+| `PUT /api/limits` | `set_limits` | 3.26 |
+
 **`backend/app/routers/health.py`**
 
 | Route | Function | Feature |
@@ -1081,9 +1109,10 @@ Services in `backend/app/services/`:
 | `gcp_file_service.py` | Reads GCP files. | 3.11 |
 | `gcp_service.py` | Finds the checkerboard targets in the map. | 3.11 |
 | `geodesy.py` | Earth coordinate conversions for the 3D viewer. | 3.16 |
-| `gpu.py` | GPU helpers. | 3.8 |
+| `gpu.py` | GPU helpers and AgroTwin's share of the GPU's memory. | 3.8, 3.26 |
 | `import_service.py` | Imports processed files. | 3.18 |
 | `job_runner.py` | Runs jobs in the background. | 3.19 |
+| `limits.py` | How much RAM and GPU memory AgroTwin may use, and how much is in use now. | 3.26 |
 | `llm_service.py` | Ask AI answers, from Ollama or the template. | 3.21 |
 | `metadata_service.py` | Reads GPS, time and camera data from the photos. | 3.6 |
 | `mosaic_service.py` | The quick map. | 3.8 |
@@ -1093,7 +1122,7 @@ Services in `backend/app/services/`:
 | `orthomosaic_service.py` | Map bounds and preview pictures. | 3.14 |
 | `pointcloud_service.py` | Point clouds to 3D Tiles. | 3.16 |
 | `processing_service.py` | Job states, steps and the processing pipelines. | 3.8, 3.9, 3.19 |
-| `progress.py` | Live progress inside a step. | 3.19 |
+| `progress.py` | Live progress inside a step; jobs wait there while memory is over the limit. | 3.19, 3.26 |
 | `queue_service.py` | Place in line, detailed-map hours, the staff queue view. | 3.19 |
 | `rag_service.py` | Searches the farming notes. | 3.21 |
 | `results_service.py` | Names each flight's results folder and says where its maps are. | 6.6 |
@@ -1159,6 +1188,7 @@ Every setting in `backend/app/config.py` can be set with an environment variable
 | Data agreement | `AGROTWIN_AGREEMENT_FILE` | 3.3 |
 | Detailed map | `AGROTWIN_ODM_ENABLED`, `AGROTWIN_ODM_IMAGE`, `AGROTWIN_ODM_GPUS`, `AGROTWIN_ODM_MIN_PHOTOS`, `AGROTWIN_ODM_TIMEOUT_HOURS`, `AGROTWIN_ODM_WORKERS`, `AGROTWIN_ODM_HOURS`, `AGROTWIN_ODM_BUILD_3D`, `AGROTWIN_ODM_REPORT` | 3.9, 3.19 |
 | Cropped copies of the maps | `AGROTWIN_CROP_MAPS` | 3.10 |
+| RAM and GPU limits | `AGROTWIN_MAX_RAM_PERCENT` (90), `AGROTWIN_MAX_GPU_PERCENT` (90), from 30 to 95. The values saved on the Settings page win. | 3.26 |
 | Flight check | `AGROTWIN_FLIGHT_...` | 3.7 |
 | Outside data | `AGROTWIN_EXTERNAL_DATA`, `AGROTWIN_WEATHER_ROUND_DEG`, `AGROTWIN_OPEN_METEO_API_KEY`, `AGROTWIN_SOIL_DATA_URL`, `AGROTWIN_STAC_URL`, `AGROTWIN_SATELLITE_MAX_CLOUD`, `AGROTWIN_COUNTIES_FILE`, `AGROTWIN_SPRAY_...` | 3.20 |
 | Ask AI | `AGROTWIN_OLLAMA_BASE_URL`, `AGROTWIN_OLLAMA_MODEL`, `AGROTWIN_OLLAMA_TIMEOUT_S` | 3.21 |
@@ -1180,6 +1210,7 @@ By default this is `data/` in the project folder. `AGROTWIN_DATA_DIR` moves it.
 ```text
 data/
   agrotwin.db                      the database
+  limits.json                      the RAM and GPU limits saved on the Settings page (3.26)
   results/<date>_<user>_<number>_<flight name>/
                                    a flight's maps: *_quick.tif, *_odm.tif, band maps, odm_report.pdf
     Cropped_Detailed/, Cropped_Quick/   copies cut along the field outline (3.10)
@@ -1218,8 +1249,9 @@ Photos from DJI mission folders on a drive are registered where they are, not co
 | `test_crop_service.py` | The cropped copies: pixels, outline, jobs, pictures, ZIP, API; the full maps stay as they were | 3.10 |
 | `test_gcp_file.py` | Reading GCP files; moving a map onto the points | 3.11 |
 | `test_gcp_service.py` | Finding targets; the outline that takes them in | 3.5, 3.11 |
+| `test_limits.py` | The RAM and GPU limits: saved and default values, reading the memory (also in Slurm jobs), the GPU share, the quick map's size, jobs waiting for memory, who may change them | 3.26 |
 | `test_mosaic_service.py` | Quick map geometry | 3.8 |
-| `test_odm_service.py` | The detailed-map job, without running Docker | 3.9 |
+| `test_odm_service.py` | The detailed-map job, without running Docker; its memory limit and out-of-memory messages | 3.9, 3.26 |
 | `test_outside_data.py` | Weather, spray weather, soil, satellite and county, with recorded answers | 3.20 |
 | `test_progress.py` | The progress bar's numbers | 3.19 |
 | `test_queue.py` | Detailed-map hours, place in line, the staff view, cancelling | 3.19 |
@@ -1252,7 +1284,7 @@ Photos from DJI mission folders on a drive are registered where they are, not co
 | `/analysis` | `frontend/app/analysis/page.tsx` | Crop health of all fields | Signed in |
 | `/ask-ai` | `frontend/app/ask-ai/page.tsx` | Ask AI | Signed in |
 | `/flight-guide` | `frontend/app/flight-guide/page.tsx` | How to fly | Signed in |
-| `/settings` | `frontend/app/settings/page.tsx` | Account and installation settings | Signed in |
+| `/settings` | `frontend/app/settings/page.tsx` | Account and installation settings; the RAM and GPU limits (admins) | Signed in |
 | `/queue` | `frontend/app/queue/page.tsx` | The processing queue | Staff |
 | `/users` | `frontend/app/users/page.tsx` | Accounts | Admins |
 

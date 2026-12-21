@@ -1,7 +1,9 @@
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.services.limits import HIGHEST, LOWEST
 
 
 class UserOut(BaseModel):
@@ -351,3 +353,22 @@ class QueueOut(BaseModel):
     jobs: list[QueueJobOut]  # running, then waiting in the order they will run
     recent: list[QueueJobOut]  # finished in the last few days, newest first
     settings: QueueSettingsOut
+
+
+class LimitsIn(BaseModel):
+    """How much of the computer AgroTwin may use, in % (limits.py)."""
+    ram_percent: int = Field(ge=LOWEST, le=HIGHEST)
+    gpu_percent: int = Field(ge=LOWEST, le=HIGHEST)
+
+
+class LimitsOut(BaseModel):
+    ram_percent: int
+    gpu_percent: int
+    lowest: int
+    highest: int
+    saved: bool  # chosen on the Settings page; else the environment's (or 90%)
+    ram_total_bytes: int | None  # None where the RAM can't be read
+    ram_used_bytes: int | None
+    gpu_name: str | None  # None without an NVIDIA GPU
+    gpu_total_bytes: int | None
+    gpu_used_bytes: int | None

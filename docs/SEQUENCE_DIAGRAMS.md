@@ -383,6 +383,7 @@ Worth knowing:
 
 - The progress bar's percent comes from `STEP_WEIGHTS`: building the map is about 81 % of a quick map. Inside a step, `progress.report` gives the live share and the line under the bar, such as "Placing the photos on the map - 340 of 850 photos".
 - The "quick" pool has one thread, so quick maps run one at a time and never wait behind a detailed map.
+- While more of the computer's RAM is in use than the limit allows, `progress.report` holds the job and the line under the bar says "Waiting for free memory". After 2 minutes the job fails with a message that says why (Code Map 3.26).
 - The e-mail is sent only when a mail server is set up, and a failed e-mail never fails the job (Code Map 3.22).
 - Staff can rebuild the map (`POST .../mosaic`, `run_mosaic_job`) or recompute the crop health (`POST /api/analysis/{survey_id}/recompute`, `run_analysis_job`). Those jobs take the same path, with fewer steps.
 
@@ -452,7 +453,8 @@ sequenceDiagram
     PS->>ODS: prepare(): copies of the photos, DJI MakerNote hidden
     PS->>DB: step odm_prepare done
     PS->>ODS: odm_args(), then run()
-    ODS->>D: docker run --rm --gpus all -v project:/datasets/code ...
+    ODS->>ODS: ram_for_map(): the RAM left under the limit.<br/>Under 2 GB: stop with a message
+    ODS->>D: docker run --rm --gpus all --memory (that RAM)<br/>-v project:/datasets/code ...
     loop each OpenDroneMap stage (hours in all)
       D-->>ODS: log lines, also written to agrotwin_odm.log
       ODS->>PS: on_stage(i, n, words)
@@ -471,7 +473,7 @@ sequenceDiagram
       PS->>DB: steps detailed_analysis and detailed_ready done
       PS->>NT: map_ready(survey, detailed=True)
     else it failed, or ran longer than AGROTWIN_ODM_TIMEOUT_HOURS
-      ODS-->>JR: an error. Too little overlap gives a FlightProblem.
+      ODS-->>JR: an error. Too little overlap, or running out of<br/>RAM or GPU memory, gives a FlightProblem.
       JR->>DB: mark_failed(): DETAILED_FAILURE. The quick map stays.
     end
   end
@@ -481,6 +483,7 @@ Worth knowing:
 
 - The quick map stays on screen until the detailed map is ready. A run that fails leaves the current maps untouched.
 - The container is named `agrotwin-odm-{survey_id}`, so it can be found with `docker ps`.
+- The container may use only the RAM that was left under the limit when it started (Code Map 3.26). If it needs more, Docker stops it (exit 137) and the message says it ran out of memory. Docker can't limit its GPU memory.
 - Exit code 125 means Docker itself could not start the container, usually because Docker can't reach the GPU. The message then names the NVIDIA Container Toolkit.
 - Staff can start a detailed map by hand: `POST /api/surveys/{survey_id}/detailed` (`make_detailed_map`) calls `enqueue_detailed` too.
 

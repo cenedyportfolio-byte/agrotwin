@@ -19,9 +19,19 @@ every call is a no-op.
 
 from __future__ import annotations
 
+import logging
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+
+from app.services import limits
+
+log = logging.getLogger(__name__)
+
+MEMORY_CHECK_S = 1.0  # how often a running job looks at the RAM
+MEMORY_RETRY_S = 2.0  # and how often while it waits for memory
+MEMORY_WAIT_S = 120.0  # how long it waits for memory before it stops
 
 # job id -> {"step": key, "fraction": 0..1 of that step, "detail": text}
 _live: dict[str, dict] = {}
@@ -80,6 +90,43 @@ def report(done: int, total: int, unit: str = "") -> None:
     lo, hi, label = _local.parts[-1]
     count = f"{min(done, total):,} of {total:,} {unit}".strip()
     _set(job_id, lo + (hi - lo) * min(done, total) / total, f"{label} - {count}" if label else count)
+    _mind_memory(job_id)
+
+
+def _mind_memory(job_id: str) -> None:
+    """With more of the RAM in use than the limit (limits.py), the job waits
+    here for memory to come back, and stops when none does: the computer must
+    never run out. The detailed map's OpenDroneMap has its own limit."""
+    now = time.monotonic()
+    if now < getattr(_local, "next_memory_check", 0.0):
+        return
+    _local.next_memory_check = now + MEMORY_CHECK_S
+    mem = limits.ram_over()
+    if mem is None:
+        return
+    live = _live.get(job_id)
+    was = live["detail"] if live else None
+    give_up = now + MEMORY_WAIT_S
+    log.warning("job %s: %s of %s GB of RAM in use, more than the limit: waiting", job_id, limits.gb(mem.used),
+                limits.gb(mem.total))
+    while mem is not None:
+        percent = limits.get().ram_percent
+        in_use = f"{limits.gb(mem.used)} of {limits.gb(mem.total)} GB"
+        if time.monotonic() >= give_up:
+            from app.services.processing_service import FlightProblem
+
+            raise FlightProblem(
+                f"Stopped to keep the computer safe: for {MEMORY_WAIT_S / 60:.0f} minutes more than {percent}% of its "
+                f"memory was in use ({in_use}). Close other programs, or raise the limit in Settings, and start "
+                "it again.",
+                detail=f"RAM in use {in_use} ({mem.percent:.0f}%), limit {percent}%",
+            )
+        _set(job_id, 0.0, f"Waiting for free memory: {in_use} in use, the limit is {percent}%")
+        time.sleep(MEMORY_RETRY_S)
+        mem = limits.ram_over()
+    if live is not None:
+        live["detail"] = was
+    log.info("job %s: memory is free again, carrying on", job_id)
 
 
 def at(fraction: float, detail: str | None = None) -> None:

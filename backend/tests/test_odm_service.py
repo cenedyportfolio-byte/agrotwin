@@ -1,7 +1,8 @@
 """The detailed-map job without running Docker: which photos ODM gets and with
 which options, the project folder, stage progress and failures read from
-ODM's output (a fake `docker` process), and that a successful quick map
-queues the detailed one on its own worker while a failed one does not.
+ODM's output (a fake `docker` process), the container's RAM limit and what
+running out of memory says, and that a successful quick map queues the
+detailed one on its own worker while a failed one does not.
 
 Run (from backend/):  python -m tests.test_odm_service
 """
@@ -23,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import models  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.database import SessionLocal, init_db  # noqa: E402
-from app.services import job_runner, odm_service, processing_service  # noqa: E402
+from app.services import job_runner, limits, odm_service, processing_service  # noqa: E402
 
 init_db()
 
@@ -394,6 +395,63 @@ def test_quick_map_queues_detailed(db):
         job_runner.submit = real_submit
 
 
+def test_memory_limit(db):
+    survey = _survey(db)
+    project, chosen = odm_service.prepare(survey)
+    args = odm_service.odm_args(chosen)
+    real = (odm_service.subprocess.Popen, odm_service.shutil.which, odm_service._give_back, limits.ram_room, limits.ram)
+    odm_service.shutil.which = lambda _: "/usr/bin/docker"
+    odm_service._give_back = lambda _p: None
+    commands = []
+
+    def docker(lines, code):
+        inner = _fake_docker(lines, code, make_ortho=project)
+
+        def popen(cmd, **kwargs):
+            commands.append(cmd)
+            return inner(cmd, **kwargs)
+        return popen
+
+    def fails(lines, code, words):
+        odm_service.subprocess.Popen = docker(lines, code)
+        try:
+            odm_service.run(survey, project, args, lambda *a: None)
+            raise AssertionError("should fail")
+        except processing_service.FlightProblem as exc:
+            assert all(w in str(exc) for w in words), str(exc)
+
+    try:
+        # the RAM up to the limit, less what is in use: 6 GB here, and no swap
+        limits.ram_room = lambda: 6 * 2**30
+        odm_service.subprocess.Popen = docker(["[INFO] Running odm_orthophoto stage"], 0)
+        odm_service.run(survey, project, args, lambda *a: None)
+        cmd = commands[-1]
+        assert cmd[cmd.index("--memory") + 1] == "6144m" and cmd[cmd.index("--memory-swap") + 1] == "6144m"
+        assert cmd.index("--memory") < cmd.index(odm_service.settings.odm_image)  # a docker option, not ODM's
+
+        # killed at the limit (137), or a step that could not get memory: said so, with the limit
+        fails(["[INFO] Running openmvs stage", "Killed"], 137, ["ran out of memory", "6.0 GB", "Settings"])
+        fails(["terminate called after throwing an instance of 'std::bad_alloc'"], 134, ["ran out of memory"])
+        fails(["[ERROR] Child returned 137"], 1, ["ran out of memory"])
+        fails(["RuntimeError: CUDA error: out of memory"], 1, ["GPU memory"])
+
+        # too little left to start: not started at all
+        limits.ram_room = lambda: 2**30
+        limits.ram = lambda: limits.Memory(32 * 2**30, 28 * 2**30)
+        n = len(commands)
+        fails([], 0, ["Not enough free memory", "28.0 of 32.0 GB", "90%"])
+        assert len(commands) == n
+
+        # where the RAM can't be read: no limit
+        limits.ram_room = lambda: None
+        odm_service.subprocess.Popen = docker(["[INFO] Running odm_orthophoto stage"], 0)
+        odm_service.run(survey, project, args, lambda *a: None)
+        assert "--memory" not in commands[-1]
+    finally:
+        (odm_service.subprocess.Popen, odm_service.shutil.which, odm_service._give_back, limits.ram_room,
+         limits.ram) = real
+
+
 def main():
     db = SessionLocal()
     try:
@@ -404,6 +462,7 @@ def main():
         test_photo_copies_hide_maker_note()
         test_odm_runs_features_on_the_gpu()
         test_run_progress_and_failures(db)
+        test_memory_limit(db)
         test_quick_map_queues_detailed(db)
     finally:
         db.close()

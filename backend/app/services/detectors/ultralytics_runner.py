@@ -34,6 +34,9 @@ class UltralyticsDetector:
         from rasterio.windows import Window
         from shapely.geometry import Polygon, box, mapping
 
+        from app.services import gpu
+
+        gpu.cuda_torch()  # YOLO's GPU memory stays inside the limit (limits.py)
         out: list[ModelDetection] = []
         with rasterio.open(orthomosaic) as src:
             native = abs(src.transform.a)
