@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { MapPlace } from "@/lib/types";
 
 export type ViewMode = "field-map" | "3d-twin" | "photorealistic";
 
@@ -62,6 +63,12 @@ interface DigitalTwinState extends Record<ShowKey, boolean> {
   selectedDetectionId: string | null;
   setSelectedDetectionId: (id: string | null) => void;
 
+  /** Ask AI's pins: the places of the answer shown on the map (PlaceLayer). */
+  aiPlaces: MapPlace[];
+  /** The pin picked in the Ask AI panel: highlighted and named on the map. */
+  aiFocus: number | null;
+  setAiPlaces: (places: MapPlace[], focus?: number | null) => void;
+
   /** A one-off camera move asked for by the mobile app; `seq` makes a repeat count. */
   cameraRequest: CameraRequest | null;
   requestCamera: (request: { kind: "home" } | { kind: "point"; lat: number; lon: number }) => void;
@@ -109,6 +116,10 @@ export const useDigitalTwinStore = create<DigitalTwinState>((set) => ({
 
   selectedDetectionId: null,
   setSelectedDetectionId: (id) => set({ selectedDetectionId: id }),
+
+  aiPlaces: [],
+  aiFocus: null,
+  setAiPlaces: (aiPlaces, aiFocus = null) => set({ aiPlaces, aiFocus }),
 
   cameraRequest: null,
   requestCamera: (request) => set((s) => ({ cameraRequest: { ...request, seq: (s.cameraRequest?.seq ?? 0) + 1 } })),

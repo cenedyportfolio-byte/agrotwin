@@ -593,14 +593,15 @@ Worth knowing:
 
 ## 11. Ask AI
 
-**What it shows.** How a question becomes an answer, with Ollama or with the built-in template (Code Map 3.21).
+**What it shows.** How a question becomes an answer, with Ollama or with the built-in template, and how the field map's Ask AI gets numbered pins (Code Map 3.21).
 
 ```mermaid
 sequenceDiagram
   autonumber
   actor F as Farmer
-  participant AI as Ask AI page<br/>app/ask-ai/page.tsx
+  participant AI as Ask AI page<br/>app/ask-ai/page.tsx,<br/>or the field map's AskMapPanel
   participant R as routers/analysis.py<br/>ask_assistant
+  participant P as map_places
   participant L as llm_service
   participant RAG as rag_service
   participant KB as backend/app/knowledge/<br/>18 notes
@@ -611,24 +612,37 @@ sequenceDiagram
   R->>R: the flight's latest analysis_results row
   R->>L: build_field_context(survey, field, result)
   Note right of L: the measured results, the field's previous flight,<br/>and the weather, soil and satellite data already kept
-  R->>L: answer_question(question, context)
+  opt from the field map: places true
+    R->>P: candidates(survey, field, result, question)
+    P-->>R: the places this flight measured: spots, weeds, targets,<br/>the field's parts, photos and coordinates named in the question
+    R->>P: pick_for_question(question, places)
+    P-->>R: the places the question asks for
+  end
+  R->>L: answer_question(question, context, places, picks)
   L->>RAG: search(question, k=5)
   RAG->>KB: the notes' index, built again when a note changes
   RAG-->>L: the best-matching passages (BM25 score)
   opt the flight has crop-health results (analysis_available)
     L->>O: GET /api/tags on AGROTWIN_OLLAMA_BASE_URL,<br/>then ports 11435 and 11434 (_resolve_ollama)
     O-->>L: the installed models
-    L->>O: POST /api/generate: rules, field context, passages, question
-    O-->>L: the answer
+    L->>O: POST /api/generate: rules, field context, passages,<br/>the numbered places (prompt_text), question
+    O-->>L: the answer, with tags like [P3] for places
   end
   alt Ollama answered
     L-->>R: the answer, responder "ollama:" + model, the sources
   else no Ollama, no results, or Ollama failed
-    L->>L: _template_answer() and the two best passages
+    L->>L: _template_answer() and the two best passages;<br/>with places, it points to the picks (describe)
     L-->>R: the answer, responder "template", the sources
   end
-  R-->>AI: question, answer, responder, sources, context_used
+  opt from the field map
+    R->>P: resolve(answer, places, picks)
+    P-->>R: tags numbered 1, 2, 3 in order, unknown ones dropped,<br/>missing picks added, and the pins
+  end
+  R-->>AI: question, answer, responder, sources, context_used, places
   AI-->>F: the answer (lib/markdown.tsx) and its sources
+  opt the field map
+    AI-->>F: a numbered pin per place (PlaceLayer); a number or pin flies the map there
+  end
 ```
 
 Worth knowing:
@@ -636,6 +650,7 @@ Worth knowing:
 - The backend finds Ollama on its own port 11434 too, so no setting is needed on one machine. `AGROTWIN_OLLAMA_BASE_URL` is for Ollama on another machine or port.
 - It uses `AGROTWIN_OLLAMA_MODEL` (`llama3.2:3b`) when it is installed, else a model with the same first name, else the first one installed.
 - Ask AI never looks anything up on the internet: the weather, soil and satellite data are what diagram 12 already kept.
+- A pin only goes where the flight measured something, or where the question named a photo or typed coordinates: the model picks from the numbered list and never writes coordinates.
 
 ---
 

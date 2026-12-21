@@ -421,6 +421,8 @@ Places that need attention become "spots to check", with their size and where th
 
 Layers can be switched on and off: the photo map (quick or detailed), NDVI, NDRE, GNDVI, the single bands, false colour, elevation, problem zones, weed areas, crop density, the vegetation mask, photo positions, ground targets, the field outline and imported overlays. Tapping a spot shows what it is and where it is. No map-service key or Cesium Ion token is needed.
 
+The **Ask AI** button above the zoom buttons opens a chat about the flight: a panel on the left, a sheet at the bottom on a phone. The places an answer talks about get numbered pins on the map, and tapping a number or a pin flies the map straight above that place (3.21). It is not shown inside the mobile app.
+
 | Part | Code |
 |---|---|
 | Page | `frontend/app/fields/[id]/digital-twin/page.tsx` |
@@ -431,9 +433,10 @@ Layers can be switched on and off: the photo map (quick or detailed), NDVI, NDRE
 | Splats | `frontend/components/cesium/SplatLayer.tsx` |
 | Spots and weed areas | `frontend/components/cesium/DetectionLayer.tsx`, `frontend/components/cesium/DetectionPanel.tsx`, `frontend/lib/detectionTypes.ts` |
 | Ground targets | `frontend/components/cesium/GcpLayer.tsx`, `frontend/components/cesium/GcpPanel.tsx` |
+| Ask AI on the map | `frontend/components/cesium/AskMapPanel.tsx` (the panel), `frontend/components/cesium/PlaceLayer.tsx` (the pins and clicks on them). The pins on show: `aiPlaces` and `aiFocus` in `frontend/lib/digitalTwinStore.ts`. |
 | Imported GeoJSON | `frontend/components/cesium/VectorLayer.tsx` |
 | Layer menu, view buttons, zoom buttons | `frontend/components/cesium/LayerControls.tsx`, `CesiumToolbar.tsx`, `MapControls.tsx`. How close you can zoom: `frontend/lib/zoomFloor.ts`. |
-| Viewer state | `frontend/lib/digitalTwinStore.ts` (`ViewMode`, `LayerKey`, `MapVersion`) |
+| Viewer state | `frontend/lib/digitalTwinStore.ts` (`ViewMode`, `LayerKey`, `MapVersion`, Ask AI's pins) |
 | Which file each layer shows | `frontend/lib/surveyAssets.ts` |
 | Data it loads | `GET /api/fields/{field_id}`, `GET /api/fields/{field_id}/surveys`, `GET /api/surveys/{survey_id}/assets`, `.../images`, `.../gcps`, `GET /api/analysis/{survey_id}`; files under `/tiles/`, `/models/` and `/splats/` |
 | Mobile app | The app shows this page inside itself: `mobile/app/map/[surveyId].tsx`, `mobile/app/twin/[surveyId].tsx`, `mobile/components/digitalTwin/DigitalTwinWebView.tsx`, `mobile/components/digitalTwin/TwinModeSelector.tsx`. Messages between the app and the page: `mobile/components/digitalTwin/digitalTwinBridge.ts` and `frontend/lib/hostBridge.ts`. |
@@ -529,16 +532,25 @@ Positions sent for the weather are rounded to about 5 km, so the field itself is
 
 **What it does.** The farmer asks a question about a flight in plain words. The answer uses that flight's measured results (and the field's previous flight, for comparisons). It also uses matching passages from a small built-in library of 18 farming notes about drone flights, soybeans, weeds, herbicides, scouting, vegetation indices and reading AgroTwin's results. A local AI model run by Ollama writes the answer. Without Ollama, a built-in template answers from the same data. Every answer lists its sources.
 
+**On the field map.** The field map has its own Ask AI button (3.15). It asks with `places: true`, and the answer points to places on the map:
+
+- The backend lists the places this flight measured (`map_places.candidates`): problem and attention spots, weed candidates, a trained model's finds, ground targets (small markers only when the question asks for markers), the field's middle, edges and corners, photos named in the question ("photo 12" or a file name) and coordinates typed in it. Each has a name and a detail, like "high severity · about 100 m² · north-west part of the field".
+- The model gets them as a numbered list and writes a tag like [P3] when it talks about one. It never writes coordinates, so it cannot make up a place.
+- `map_places.resolve` numbers the tags in the order they appear, drops any that are not on the list, and adds the places the question asked for (`pick_for_question`) when the answer left them out. Without Ollama the built-in answer points to the same places (`describe`).
+- The answer's `places` give each pin: its number, kind, name, detail, latitude and longitude. The text's tags become clickable numbers.
+
 | Part | Code |
 |---|---|
-| Ask AI page | `frontend/app/ask-ai/page.tsx`. Formatting the reply: `frontend/lib/markdown.tsx`. |
-| API routes | `POST /api/analysis/{survey_id}/ask` (`ask_assistant`), `GET /api/analysis/knowledge` |
+| Ask AI page | `frontend/app/ask-ai/page.tsx`. Formatting the reply: `frontend/lib/markdown.tsx`. Who answered: `frontend/lib/assistant.ts`. |
+| Ask AI on the field map | `frontend/components/cesium/AskMapPanel.tsx`, `frontend/components/cesium/PlaceLayer.tsx` (3.15) |
+| API routes | `POST /api/analysis/{survey_id}/ask` (`ask_assistant`; `{"question": ..., "places": true}` adds the places), `GET /api/analysis/knowledge` |
 | Writing the answer | `backend/app/services/llm_service.py`: `build_field_context`, `answer_question` |
+| The places on the map | `backend/app/services/map_places.py`: `candidates`, `pick_for_question`, `prompt_text`, `describe`, `resolve` |
 | Finding matching notes | `backend/app/services/rag_service.py`: `search`, `topics` |
 | The library | `backend/app/knowledge/*.md` (18 files) |
 | Settings | `AGROTWIN_OLLAMA_BASE_URL` (default `http://127.0.0.1:11435`), `AGROTWIN_OLLAMA_MODEL` (default `llama3.2:3b`), `AGROTWIN_OLLAMA_TIMEOUT_S`. The backend also tries ports 11435 and 11434 by itself (`_resolve_ollama`). |
 | Mobile app | `mobile/app/ai/chat.tsx`, `mobile/components/ai/`, `mobile/features/ai/hooks.ts`, `mobile/services/ai.ts`, `mobile/stores/chatStore.ts` |
-| Tests | `backend/tests/test_rag_service.py` |
+| Tests | `backend/tests/test_rag_service.py`, `backend/tests/test_map_places.py` |
 
 ### 3.22 E-mail when a map is ready
 
@@ -1052,7 +1064,7 @@ Access rules: the `fields`, `surveys` and `analysis` routes need a signed-in use
 | `GET /api/analysis/{survey_id}` | `get_analysis` | 3.12 |
 | `POST /api/analysis/{survey_id}/recompute` | `recompute_analysis` | 3.12 |
 | `GET /api/analysis/detectors` | `list_detectors` | 3.13 |
-| `POST /api/analysis/{survey_id}/ask` | `ask_assistant` | 3.21 |
+| `POST /api/analysis/{survey_id}/ask` (with `places: true` from the field map) | `ask_assistant` | 3.21 |
 | `GET /api/analysis/knowledge` | `list_knowledge` | 3.21 |
 
 **`backend/app/routers/queue.py`** (staff only)
@@ -1114,6 +1126,7 @@ Services in `backend/app/services/`:
 | `job_runner.py` | Runs jobs in the background. | 3.19 |
 | `limits.py` | How much RAM and GPU memory AgroTwin may use, and how much is in use now. | 3.26 |
 | `llm_service.py` | Ask AI answers, from Ollama or the template. | 3.21 |
+| `map_places.py` | Ask AI on the field map: the places an answer may point to, and its tags turned into pins. | 3.21 |
 | `metadata_service.py` | Reads GPS, time and camera data from the photos. | 3.6 |
 | `mosaic_service.py` | The quick map. | 3.8 |
 | `multispectral_service.py` | NDVI, NDRE, GNDVI and band calibration. | 3.10 |
@@ -1256,6 +1269,7 @@ Photos from DJI mission folders on a drive are registered where they are, not co
 | `test_progress.py` | The progress bar's numbers | 3.19 |
 | `test_queue.py` | Detailed-map hours, place in line, the staff view, cancelling | 3.19 |
 | `test_quick_tiles.py` | Keeping the quick map's tiles beside the detailed map | 3.14 |
+| `test_map_places.py` | Ask AI on the field map: the places, the ones a question asks for, tags to pins, the model's prompt, who may ask | 3.21 |
 | `test_rag_service.py` | Searching the farming notes | 3.21 |
 | `test_results_folder.py` | The results folders' names and numbers; the detailed map's PDF report | 3.9, 6.6 |
 | `test_storage_paths.py` | Stored paths after the project moves | 4.4 |

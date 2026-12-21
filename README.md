@@ -237,7 +237,10 @@ last admin. Switching an account off instead keeps everything.
    is no cursor readout.
 5. **Ask AI** (`/ask-ai`): questions answered from the survey's measured
    numbers — through a local Ollama model when one is running, otherwise by a
-   template responder. The answer says which.
+   template responder. The answer says which. The field map has its own
+   **Ask AI** button (above the zoom buttons): the places an answer talks
+   about — problem spots, weed candidates, ground targets, parts of the field —
+   get numbered pins, and tapping a number flies the map there.
 
 ## Mobile application
 

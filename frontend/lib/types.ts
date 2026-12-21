@@ -534,4 +534,20 @@ export interface AskResponse {
   /** Knowledge-base passages that matched the question (shown as sources). */
   sources: KnowledgeSource[];
   context_used: Record<string, unknown>;
+  /** The field map's Ask AI: the places the answer points to, tagged [P1], [P2], ... in its text. */
+  places?: MapPlace[];
+}
+
+/** A numbered pin from the field map's Ask AI (backend/app/services/map_places.py):
+ * a place the app measured or the farmer typed, never one the AI made up. */
+export interface MapPlace {
+  /** The answer's tag: [P<n>]. */
+  n: number;
+  kind: "problem" | "attention" | "weed" | "model" | "target" | "part" | "photo" | "point";
+  label: string;
+  detail: string;
+  lat: number;
+  lon: number;
+  /** The zone's, target's or photo's id. */
+  ref_id: string | null;
 }

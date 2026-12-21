@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from app import auth, models, schemas
 from app.database import get_db
-from app.services import analysis_service, detector_service, job_runner, llm_service, processing_service, rag_service
+from app.services import analysis_service, detector_service, job_runner, llm_service, map_places, processing_service, rag_service
 
 # every route: signed in, and a {survey_id} must be on one of the user's fields
 router = APIRouter(prefix="/api/analysis", tags=["analysis"], dependencies=[Depends(auth.path_access), Depends(auth.require_consent)])
@@ -82,20 +82,34 @@ def recompute_analysis(survey_id: str, db: Session = Depends(get_db)):
 
 class AskRequest(BaseModel):
     question: str
+    # the field map's Ask AI: also the places the answer points to, as numbered pins (map_places)
+    places: bool = False
 
 
 @router.post("/{survey_id}/ask", response_model=schemas.AskResponseOut)
 def ask_assistant(survey_id: str, payload: AskRequest, db: Session = Depends(get_db)):
     """Farmer-friendly Q&A grounded in this survey's structured analysis plus
     matching passages from the local knowledge base. The response names its
-    responder (local Ollama model or the template) and its sources."""
+    responder (local Ollama model or the template) and its sources. With
+    `places`, the answer tags the places it talks about ([P1], [P2], ...) and
+    `places` lists them for the map; they come only from map_places, never
+    from the model."""
     survey = db.get(models.Survey, survey_id)
     if not survey:
         raise HTTPException(404, "Survey not found")
 
     result = max(survey.analysis_results, key=lambda r: r.created_at, default=None)
     context = llm_service.build_field_context(survey, survey.field, result)
-    answer, responder, sources = llm_service.answer_question(payload.question, context)
+    places = picks = None
+    if payload.places:
+        places = map_places.candidates(survey, survey.field, result, payload.question)
+        picks = map_places.pick_for_question(places, payload.question)
+    answer, responder, sources = llm_service.answer_question(payload.question, context, places, picks)
+    pins = []
+    if places is not None:
+        answer, chosen = map_places.resolve(answer, places, picks or [])
+        pins = [p.as_dict(n) for n, p in enumerate(chosen, 1)]
     return schemas.AskResponseOut(
-        question=payload.question, answer=answer, responder=responder, sources=sources, context_used=context
+        question=payload.question, answer=answer, responder=responder, sources=sources, context_used=context,
+        places=pins,
     )

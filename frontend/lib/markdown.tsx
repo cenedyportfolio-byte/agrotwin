@@ -64,16 +64,25 @@ function parseBlocks(source: string): MdBlock[] {
   return blocks;
 }
 
-/** Splits "some **bold** text" into plain/bold runs for inline rendering. */
-function renderInline(text: string, keyPrefix: string) {
+/** Draws the field map's place tag [P<n>] (Ask AI on the map). */
+export type RenderTag = (n: number, key: string) => React.ReactNode;
+
+/** Splits "some **bold** text" into plain/bold runs for inline rendering;
+ * with `renderTag`, also the place tags ([P3]). */
+function renderInline(text: string, keyPrefix: string, renderTag?: RenderTag) {
   const nodes: React.ReactNode[] = [];
-  const re = /\*\*(.+?)\*\*/g;
+  const re = renderTag ? /\*\*(.+?)\*\*|\[P(\d{1,3})\]/g : /\*\*(.+?)\*\*/g;
   let last = 0;
   let m: RegExpExecArray | null;
   let n = 0;
   while ((m = re.exec(text))) {
     if (m.index > last) nodes.push(text.slice(last, m.index));
-    if (m[1]) nodes.push(<strong key={`${keyPrefix}-${n++}`}>{m[1]}</strong>);
+    if (m[1]) {
+      const key = `${keyPrefix}-${n++}`;
+      // a place tag inside bold text is still a tag
+      nodes.push(<strong key={key}>{renderTag ? renderInline(m[1], `${key}b`, renderTag) : m[1]}</strong>);
+    }
+    else if (m[2] && renderTag) nodes.push(renderTag(Number(m[2]), `${keyPrefix}-${n++}`));
     last = re.lastIndex;
   }
   if (last < text.length) nodes.push(text.slice(last));
@@ -81,7 +90,7 @@ function renderInline(text: string, keyPrefix: string) {
 }
 
 /** Renders an assistant reply's light markdown as real elements. */
-export function Markdown({ text, className }: { text: string; className?: string }) {
+export function Markdown({ text, className, renderTag }: { text: string; className?: string; renderTag?: RenderTag }) {
   const blocks = parseBlocks(text);
   return (
     <div className={`space-y-2 ${className ?? ""}`}>
@@ -89,18 +98,18 @@ export function Markdown({ text, className }: { text: string; className?: string
         if (block.type === "heading") {
           return (
             <div key={i} className="font-semibold">
-              {renderInline(block.text, `h${i}`)}
+              {renderInline(block.text, `h${i}`, renderTag)}
             </div>
           );
         }
         if (block.type === "paragraph") {
-          return <p key={i}>{renderInline(block.text, `p${i}`)}</p>;
+          return <p key={i}>{renderInline(block.text, `p${i}`, renderTag)}</p>;
         }
         const Tag = block.type === "numbered" ? "ol" : "ul";
         return (
           <Tag key={i} className={block.type === "numbered" ? "list-decimal pl-5 space-y-0.5" : "list-disc pl-5 space-y-0.5"}>
             {block.items.map((item, j) => (
-              <li key={j}>{renderInline(item, `li${i}-${j}`)}</li>
+              <li key={j}>{renderInline(item, `li${i}-${j}`, renderTag)}</li>
             ))}
           </Tag>
         );

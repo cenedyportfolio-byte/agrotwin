@@ -27,6 +27,7 @@ import urllib.request
 
 from app import models
 from app.config import settings
+from app.services import map_places
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +104,14 @@ def build_field_context(
         "image_count": survey.image_count,
     }
     context.update(_outside_context(survey, field))
+    if survey.gcps:
+        targets = [g for g in survey.gcps if not (g.size_m is not None and g.size_m < map_places.MARKER_MAX_M)]
+        context["ground_targets"] = {
+            "count": len(targets),
+            "names": sorted(g.name for g in targets)[:12],
+            "small_markers": len(survey.gcps) - len(targets),
+            "from_gcp_file": sum(1 for g in survey.gcps if g.source == "surveyed"),
+        }
 
     if result is None:
         context["analysis_available"] = False
@@ -191,8 +200,9 @@ def _resolve_ollama() -> tuple[str, str] | None:
     return None
 
 
-def _query_ollama(question: str, context: dict, passages: list) -> tuple[str, str] | None:
+def _query_ollama(question: str, context: dict, passages: list, places: str | None = None) -> tuple[str, str] | None:
     """Queries local Ollama instance running an offline model (e.g. llama3.2:3b, qwen2.5).
+    `places`: the field map's numbered places (map_places.prompt_text).
     Returns (response_text, model_name) on success, or None on failure."""
     resolved = _resolve_ollama()
     if not resolved:
@@ -218,12 +228,19 @@ def _query_ollama(question: str, context: dict, passages: list) -> tuple[str, st
         "Never suggest turf, lawn or ornamental products for a soybean field. When herbicides come up, remind the "
         "farmer to follow the label and to check which herbicide trait their soybean variety has."
     )
+    if places:
+        system_prompt += (
+            "\n7. The farmer is looking at the field map. When you talk about a place in the \"Places on the field "
+            "map\" list, add its tag, like [P3], so the app pins it on the map. Use only tags from that list, never "
+            "write coordinates, and never make up places."
+        )
 
     field_summary = json.dumps(context, indent=2)
     notes = "\n\n".join(f"[{p.title} — {p.section}]\n{p.text}" for p in passages)
     prompt = (
         f"Field & Survey Context:\n```json\n{field_summary}\n```\n\n"
         + (f"Reference notes from the AgroTwin knowledge base (general agronomy; cite them when used):\n{notes}\n\n" if notes else "")
+        + (f"{places}\n\n" if places else "")
         + f"Farmer Question: {question}\n\n"
         "AgroTwin Assistant Response:"
     )
@@ -263,22 +280,38 @@ def _query_ollama(question: str, context: dict, passages: list) -> tuple[str, st
         return None
 
 
-def _template_answer(question: str, context: dict) -> str:
-    """Deterministic fallback responder over structured data."""
+def _targets_answer(targets: dict) -> str:
+    text = f"{targets['count']} ground control target(s) are on this flight's map"
+    text += f": {', '.join(targets['names'])}." if targets["names"] else "."
+    if targets.get("small_markers"):
+        text += f" There are also {targets['small_markers']} small marker(s)."
+    if targets.get("from_gcp_file"):
+        text += f" {targets['from_gcp_file']} of the points come from your GCP file."
+    return text + " They are the reference points for checking that the maps line up with the ground."
+
+
+def _template_answer(question: str, context: dict, places: str | None = None) -> str:
+    """Deterministic fallback responder over structured data. `places`: the
+    field map's answer for a question about places only (map_places.describe)."""
+    q = question.lower()
+    targets = context.get("ground_targets")
+    if targets and any(k in q for k in ("gcp", "target", "ground control", "checkerboard", "marker")):
+        return _targets_answer(targets)
     if not context.get("analysis_available"):
+        if places:
+            return places
         return (
             f"There's no analysis yet for {context['field_name']}'s survey "
             f"\"{context['survey_name']}\" — it needs geotagged RGB images and a "
             "processing run before I can tell you anything about field health."
         )
 
-    q = question.lower()
     healthy = context["healthy_area_percent"]
     attention = context["attention_area_percent"]
     problem = context["problem_area_percent"]
     issues = context["detected_issues"]
 
-    if any(k in q for k in ("weed", "where are the")):
+    if "weed" in q:
         rows = context.get("rows") or {}
         weeds = [i for i in issues if i["type"] == TYPE_LABEL["weed_candidate"]]
         if rows.get("status") == "measured" and weeds:
@@ -333,7 +366,7 @@ def _template_answer(question: str, context: dict) -> str:
             )
         return text
 
-    if any(k in q for k in ("inspect", "problem", "issue", "attention")):
+    if any(k in q for k in ("inspect", "problem", "issue", "attention", "scout", "worst", "spot", "zone")):
         if not issues:
             return f"Nothing needs inspection right now — {healthy}% of sampled coverage looks healthy."
         return (
@@ -342,6 +375,8 @@ def _template_answer(question: str, context: dict) -> str:
             + ". None of this is a diagnosis — it's based on measured vegetation cover, so ground inspection is the next step."
         )
 
+    if places:
+        return places
     # default: overall status
     return (
         f"{context['field_name']} ({context['crop_type']}) — survey \"{context['survey_name']}\": "
@@ -350,22 +385,34 @@ def _template_answer(question: str, context: dict) -> str:
     )
 
 
-def answer_question(question: str, context: dict) -> tuple[str, str, list[dict]]:
+def answer_question(
+    question: str,
+    context: dict,
+    places: list[map_places.Place] | None = None,
+    picks: list[map_places.Place] | None = None,
+) -> tuple[str, str, list[dict]]:
     """(answer, responder, sources): the local Ollama model when reachable,
     else the template responder over the same structured data; both get the
-    knowledge-base passages that match the question, returned as sources."""
+    knowledge-base passages that match the question, returned as sources.
+    `places`: the field map's numbered places the answer may tag ([P3]);
+    `picks`: those the question asks about, for the template's answer."""
     from app.services import rag_service
 
     passages = rag_service.search(question, k=RAG_PASSAGES)
     sources = [p.as_dict() for p in passages]
 
     if context.get("analysis_available"):
-        ollama_response = _query_ollama(question, context, passages)
+        ollama_response = _query_ollama(question, context, passages, map_places.prompt_text(places) if places else None)
         if ollama_response:
             ans, model_name = ollama_response
             return ans, f"ollama:{model_name}", sources
 
-    answer = _template_answer(question, context)
+    pointer = map_places.describe(picks, places) if picks and places else None
+    answer = _template_answer(question, context, pointer)
+    if pointer and not map_places.TAG.search(answer):
+        # an answer from the measured numbers (problem areas, weeds, ...): say
+        # where they are on the map before the farming notes
+        answer += f"\n\n{pointer}"
     for p in passages[:2]:
         answer += f"\n\nFrom the knowledge base — {p.title}, {p.section}: {p.snippet()}"
     return answer, "template", sources

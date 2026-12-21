@@ -5,6 +5,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { AppShell } from "@/components/layout/AppShell";
 import { Markdown } from "@/lib/markdown";
+import { responderLabel } from "@/lib/assistant";
 import { Bot, Send, Loader2, BookOpen } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,12 +18,6 @@ const SUGGESTIONS = [
   "What should I check when scouting a thin area?",
   "What changed since the last survey?",
 ];
-
-function responderLabel(responder: string) {
-  return responder.startsWith("ollama:")
-    ? `answered by the local model (${responder.slice("ollama:".length)})`
-    : "answered from the measured numbers (no language model running)";
-}
 
 export default function AskAiPage() {
   const { data: fields } = useQuery({ queryKey: ["fields"], queryFn: api.listFields });

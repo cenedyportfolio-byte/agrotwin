@@ -282,12 +282,25 @@ class KnowledgeSource(BaseModel):
     score: float
 
 
+class MapPlaceOut(BaseModel):
+    """A numbered pin for the field map's Ask AI (map_places): a place the app
+    measured or the farmer typed, never one the model made up."""
+    n: int  # the answer's tag [P<n>]
+    kind: str  # problem | attention | weed | model | target | part | photo | point
+    label: str
+    detail: str
+    lat: float
+    lon: float
+    ref_id: str | None = None  # the zone's, target's or photo's id
+
+
 class AskResponseOut(BaseModel):
     question: str
     answer: str
     responder: str
     sources: list[KnowledgeSource] = []
     context_used: dict[str, Any]
+    places: list[MapPlaceOut] = []  # only when asked for (the field map)
 
 
 class JobQueuePlace(BaseModel):

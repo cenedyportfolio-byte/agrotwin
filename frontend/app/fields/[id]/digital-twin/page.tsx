@@ -12,6 +12,7 @@ import { LayerControls } from "@/components/cesium/LayerControls";
 import { MapControls } from "@/components/cesium/MapControls";
 import { DetectionPanel } from "@/components/cesium/DetectionPanel";
 import { GcpPanel } from "@/components/cesium/GcpPanel";
+import { AskMapPanel, isPhoneLayout } from "@/components/cesium/AskMapPanel";
 import { MethodBadge, MockDataBadge } from "@/components/dashboard/StatusPill";
 import { groupFrames } from "@/lib/frames";
 import { QUICK, selectViewerAssets } from "@/lib/surveyAssets";
@@ -19,7 +20,7 @@ import { isWeedZone } from "@/lib/types";
 import { formatArea, HEALTH_EXPLAINER, pct } from "@/lib/farm";
 import type { CursorPosition } from "@/components/cesium/CesiumViewer";
 import type { SplatStatus } from "@/components/cesium/SplatLayer";
-import { ArrowLeft, Loader2 } from "lucide-react";
+import { ArrowLeft, Bot, Loader2 } from "lucide-react";
 import { useProcessingJob } from "@/lib/hooks/useProcessingJob";
 import { notifyHost, useHostBridge, useIsEmbedded } from "@/lib/hostBridge";
 import type { LayerKey } from "@/lib/digitalTwinStore";
@@ -106,6 +107,31 @@ export default function DigitalTwinPage({ params }: { params: Promise<{ id: stri
   const mode = useDigitalTwinStore((s) => s.mode);
   const advanced = useDigitalTwinStore((s) => s.advanced);
   const mapVersion = useDigitalTwinStore((s) => s.mapVersion);
+
+  // Ask AI on the map: its panel, and the number of pins its answer put on the map
+  const [askOpen, setAskOpen] = useState(false);
+  const closeAsk = useCallback(() => setAskOpen(false), []);
+  const aiPinCount = useDigitalTwinStore((s) => s.aiPlaces.length);
+  // On a phone a zone's or target's card opens under the Ask AI sheet, and the
+  // sheet over a card: one at a time.
+  const selectDetection = useCallback(
+    (zoneId: string | null) => {
+      setSelectedDetectionId(zoneId);
+      if (zoneId && isPhoneLayout()) setAskOpen(false);
+    },
+    [setSelectedDetectionId]
+  );
+  const selectGcp = useCallback((gcpId: string | null) => {
+    setSelectedGcpId(gcpId);
+    if (gcpId && isPhoneLayout()) setAskOpen(false);
+  }, []);
+  const toggleAsk = () => {
+    if (!askOpen && isPhoneLayout()) {
+      setSelectedDetectionId(null);
+      setSelectedGcpId(null);
+    }
+    setAskOpen(!askOpen);
+  };
 
   // Native host (the AgroTwin mobile app's WebView). No-ops in a plain browser tab.
   const embedded = useIsEmbedded();
@@ -237,8 +263,8 @@ export default function DigitalTwinPage({ params }: { params: Promise<{ id: stri
         vectorOverlays={viewerAssets.vectorOverlays}
         surveyId={surveyId}
         initialCamera={initialCamera}
-        onSelectDetection={setSelectedDetectionId}
-        onSelectGcp={setSelectedGcpId}
+        onSelectDetection={selectDetection}
+        onSelectGcp={selectGcp}
         selectedGcpId={selectedGcp?.id ?? null}
         onSplatStatus={onSplatStatus}
         onCursor={advanced ? setCursor : undefined}
@@ -283,10 +309,31 @@ export default function DigitalTwinPage({ params }: { params: Promise<{ id: stri
         {!embedded && <CesiumToolbar />}
       </div>
 
-      {/* zoom in / zoom out / locate — Google Maps style, bottom-right above the status bar */}
+      {/* Ask AI, and zoom in / zoom out / locate — Google Maps style, bottom-right above the status bar */}
       <div
-        className={`pointer-events-none absolute right-2 sm:right-4 bottom-14 sm:bottom-20 z-20 mb-[env(safe-area-inset-bottom)] mr-[env(safe-area-inset-right)] ${embedded ? "hidden" : ""}`}
+        className={`pointer-events-none absolute right-2 sm:right-4 bottom-14 sm:bottom-20 z-20 mb-[env(safe-area-inset-bottom)] mr-[env(safe-area-inset-right)] flex flex-col items-end gap-2 ${embedded ? "hidden" : ""}`}
       >
+        {surveyId && (
+          <button
+            type="button"
+            onClick={toggleAsk}
+            aria-expanded={askOpen}
+            aria-label="Ask AI about this flight"
+            title="Ask AI about this flight: the places in its answers get numbered pins on the map"
+            className="pointer-events-auto relative flex h-9 w-9 items-center justify-center gap-1.5 rounded-xl bg-brand text-sm font-medium text-white shadow-lg transition-colors hover:bg-brand-dark sm:h-10 sm:w-auto sm:px-3"
+          >
+            <Bot size={18} />
+            <span className="hidden sm:inline">Ask AI</span>
+            {aiPinCount > 0 && (
+              <span
+                className="absolute -right-1.5 -top-1.5 flex h-5 min-w-5 items-center justify-center rounded-full border-2 border-surface bg-foreground px-1 text-[10px] font-bold leading-none text-background"
+                title={`${aiPinCount} place${aiPinCount === 1 ? "" : "s"} pinned on the map`}
+              >
+                {aiPinCount}
+              </span>
+            )}
+          </button>
+        )}
         <MapControls />
       </div>
 
@@ -336,12 +383,24 @@ export default function DigitalTwinPage({ params }: { params: Promise<{ id: stri
         </div>
       )}
 
+      {/* Ask AI on the map: a panel on the left, a sheet at the bottom on a phone.
+          One per flight (key), so another flight starts a new chat without pins. */}
+      {surveyId && !embedded && (
+        <AskMapPanel
+          key={surveyId}
+          surveyId={surveyId}
+          surveyName={surveys?.find((s) => s.id === surveyId)?.name}
+          open={askOpen}
+          onClose={closeAsk}
+        />
+      )}
+
       {/* transient notices — in the app, under its title and mode bar: the
           bottom of the screen holds its buttons and legend */}
       <div
         className={`pointer-events-none absolute inset-x-0 flex flex-col items-center gap-2 px-4 ${
           embedded ? "top-40" : "bottom-20 sm:bottom-24 mb-[env(safe-area-inset-bottom)]"
-        }`}
+        } ${askOpen && !embedded ? "sm:pl-[412px]" : ""}`}
       >
         {processing && job && (
           <div className="pointer-events-auto flex items-center gap-2 rounded-lg border border-border bg-surface/95 px-3 py-2 text-xs shadow-lg backdrop-blur">

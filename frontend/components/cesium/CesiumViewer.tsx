@@ -13,6 +13,7 @@ import { SplatLayer, type SplatStatus } from "./SplatLayer";
 import { ModelLayer } from "./ModelLayer";
 import { VectorLayer, type VectorOverlay } from "./VectorLayer";
 import { GcpLayer, gcpAt } from "./GcpLayer";
+import { PlaceLayer, placeAt } from "./PlaceLayer";
 import type { MeshKind } from "@/lib/surveyAssets";
 
 export interface CursorPosition {
@@ -185,6 +186,8 @@ export default function CesiumViewer({
   const showBandNir = useDigitalTwinStore((s) => s.showBandNir);
   const showFalseColor = useDigitalTwinStore((s) => s.showFalseColor);
   const showAlignmentCheck = useDigitalTwinStore((s) => s.showAlignmentCheck);
+  const aiPlaces = useDigitalTwinStore((s) => s.aiPlaces);
+  const aiFocus = useDigitalTwinStore((s) => s.aiFocus);
 
   useEffect(() => {
     let cancelled = false;
@@ -316,14 +319,23 @@ export default function CesiumViewer({
   const groundH = flatGround ? 0 : (groundHeight ?? 0);
 
   // One click handler for everything selectable, so a click or tap selects one
-  // thing: a ground control target (on or near its point — gcpAt), otherwise
-  // the zone under it, otherwise nothing (which closes the open panel).
+  // thing: an Ask AI pin (flies to it and names it), a ground control target
+  // (on or near its point — gcpAt), otherwise the zone under it, otherwise
+  // nothing (which closes the open panel).
   useEffect(() => {
     if (!cesiumCtx || !ready || (!onSelectDetection && !onSelectGcp)) return;
     const { viewer, Cesium } = cesiumCtx;
     if (viewer.isDestroyed()) return;
     const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
     handler.setInputAction((click: any) => {
+      const pin = placeAt(viewer, click.position);
+      const store = useDigitalTwinStore.getState();
+      const place = pin == null ? undefined : store.aiPlaces.find((p) => p.n === pin);
+      if (place) {
+        store.setAiPlaces(store.aiPlaces, place.n);
+        store.requestCamera({ kind: "point", lat: place.lat, lon: place.lon });
+        return;
+      }
       const gcpId = showGcps && onSelectGcp ? gcpAt(viewer, Cesium, gcps, groundH, click.position) : null;
       // the field outline's fill lies over every zone: look through it (the
       // topmost pick alone was the outline, so zones inside the field never opened)
@@ -487,6 +499,14 @@ export default function CesiumViewer({
         show={showGcps}
         groundHeight={groundH}
         selectedId={selectedGcpId}
+      />
+      <PlaceLayer
+        viewer={viewer}
+        Cesium={Cesium}
+        ready={ready}
+        places={aiPlaces}
+        focus={aiFocus}
+        groundHeight={groundH}
       />
       <SplatLayer
         viewer={viewer}

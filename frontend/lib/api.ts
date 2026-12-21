@@ -225,8 +225,9 @@ export const api = {
   listGcps: (surveyId: string) => request<GroundControlPoint[]>(`/api/surveys/${surveyId}/gcps`),
 
   getAnalysis: (surveyId: string) => request<AnalysisResult>(`/api/analysis/${surveyId}`),
-  askAssistant: (surveyId: string, question: string) =>
-    postJson<AskResponse>(`/api/analysis/${surveyId}/ask`, { question }),
+  /** `places`: the field map's Ask AI, which pins the places the answer talks about. */
+  askAssistant: (surveyId: string, question: string, places = false) =>
+    postJson<AskResponse>(`/api/analysis/${surveyId}/ask`, places ? { question, places } : { question }),
   getDetectors: () => request<DetectorStatus>("/api/analysis/detectors"),
   getKnowledgeTopics: () => request<{ topics: { title: string; sections: string[] }[] }>("/api/analysis/knowledge"),
 
