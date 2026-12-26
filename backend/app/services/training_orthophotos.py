@@ -2,8 +2,8 @@
 a flight that is not in AgroTwin.
 
     data/training/<name>/
-        <name>.tif     the copy that was added; the file on the disk stays as it is
-        1024px/, ...   the sets of pictures cut from it (training_service)
+        <name>.tif                 the copy that was added; the file on the disk stays as it is
+        <name>_RGB/, <name>_TIF/   the pictures cut from it (training_service)
 
 A file arrives in pieces (begin, add_piece, finish): an orthophoto is often
 larger than what a web request may carry, and after a broken connection the

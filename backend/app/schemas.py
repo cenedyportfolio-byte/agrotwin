@@ -263,7 +263,7 @@ class TrainingOptions(BaseModel):
     area: Literal["field", "full"] = "field"
     tile_px: int = Field(1024, ge=256, le=4096)
     overlap_percent: int = Field(0, ge=0, le=50)
-    format: Literal["jpg", "png", "tif"] = "jpg"
+    format: Literal["both", "jpg", "png", "tif"] = "both"  # both: a set of JPG and one of TIFF
     quality: int = Field(95, ge=50, le=100)
     edges: Literal["shift", "mirror"] = "shift"
     max_empty_percent: int = Field(70, ge=0, le=100)
@@ -326,6 +326,7 @@ class TrainingEstimateOut(BaseModel):
     columns: int
     images: int
     left_out: int
+    folders: list[str]  # the names of the sets this would make
 
 
 class TrainingDeletedOut(BaseModel):

@@ -337,7 +337,8 @@ export interface TrainingOptions {
   area: "field" | "full";
   tile_px: number;
   overlap_percent: number;
-  format: "jpg" | "png" | "tif";
+  /** both: a set of JPG and one of TIFF, with the same pieces. */
+  format: "both" | "jpg" | "png" | "tif";
   quality: number;
   edges: "shift" | "mirror";
   max_empty_percent: number;
@@ -390,6 +391,8 @@ export interface TrainingEstimate {
   columns: number;
   images: number;
   left_out: number;
+  /** The names of the sets this would make. */
+  folders: string[];
 }
 
 /** How much of the computer AgroTwin may use, in % (admins, Settings). */

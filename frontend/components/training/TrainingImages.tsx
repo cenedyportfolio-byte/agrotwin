@@ -22,6 +22,7 @@ const KIND: Record<TrainingMap["kind"], string> = {
   added: "Orthophoto",
 };
 const FORMAT_HINT: Record<TrainingOptions["format"], string> = {
+  both: "Two folders with the same pieces: JPG for labelling, TIFF with the GPS position.",
   jpg: "Small files. Right for most labelling tools and for YOLO.",
   png: "No loss of quality, but files several times larger.",
   tif: "Each image keeps its GPS position and all its bands. Opens in QGIS.",
@@ -38,7 +39,7 @@ const FIRST: Draft = {
   area: null,
   tile_px: 1024, // the size AgroTwin's own detector looks at a map in
   overlap_percent: 0,
-  format: "jpg",
+  format: "both",
   quality: 95,
   edges: "shift",
   max_empty_percent: 70,
@@ -88,9 +89,11 @@ export function TrainingImages({ where, id }: { where: TrainingWhere; id: string
   });
   const busy = isJobActive(job);
   const cutting = job?.steps[0]?.key === "training_tiles"; // a flight's job can also be the making of its map
-  // a job just finished: there may be a new set, or a new map
+  // a job just finished: there may be a new set (the next one gets another name), or a new map
   useEffect(() => {
-    if (!busy) qc.invalidateQueries({ queryKey: ["training-source", where, id] });
+    if (busy) return;
+    qc.invalidateQueries({ queryKey: ["training-source", where, id] });
+    qc.invalidateQueries({ queryKey: ["training-estimate", where, id] });
   }, [busy, qc, where, id]);
   const make = useMutation({
     mutationFn: (options: TrainingOptions) => api.makeTrainingSet(where, id, options),
@@ -251,9 +254,10 @@ function CutForm({
             onChange={(e) => edit({ format: e.target.value as TrainingOptions["format"] })}
             className={cn(SELECT, "w-full")}
           >
-            <option value="jpg">JPG</option>
-            <option value="png">PNG</option>
-            <option value="tif">TIFF</option>
+            <option value="both">JPG and TIFF (two folders)</option>
+            <option value="jpg">Only JPG</option>
+            <option value="png">Only PNG</option>
+            <option value="tif">Only TIFF</option>
           </select>
         </Field>
       </div>
@@ -284,7 +288,7 @@ function CutForm({
               className="block w-full accent-brand"
             />
           </Field>
-          {options.format === "jpg" && (
+          {(options.format === "jpg" || options.format === "both") && (
             <Field label={`JPG quality ${draft.quality}`} hint="95 is hard to tell from the original.">
               <input
                 type="range"
@@ -311,9 +315,13 @@ function CutForm({
           ) : estimate.data ? (
             <span className={cn(estimate.isFetching && "opacity-50")}>
               About <span className="font-semibold">{estimate.data.images.toLocaleString()} images</span>
+              {estimate.data.folders.length > 1 && ", each as JPG and TIFF"}
               <span className="text-muted-foreground">
                 {" "}
                 ({estimate.data.columns} × {estimate.data.rows} grid, {estimate.data.left_out.toLocaleString()} too empty)
+              </span>
+              <span className="block break-all text-xs text-muted-foreground">
+                {estimate.data.folders.length > 1 ? "Folders" : "Folder"}: {estimate.data.folders.join(" and ")}
               </span>
             </span>
           ) : estimate.isFetching ? (

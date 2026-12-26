@@ -1,8 +1,8 @@
 """Training OP (training_service, training_orthophotos): the pictures cover the
 whole map or field, each lies where its table and its GeoTIFF say, empty ones
-are left out by the map's own transparency (not by dark colours), nothing is
-written over, orthophotos can be added from a disk in pieces, and only admins
-may use it.
+are left out by the map's own transparency (not by dark colours), JPG and TIFF
+go into two folders with the same pieces, nothing is written over, orthophotos
+can be added from a disk in pieces, and only admins may use it.
 
 Run (from backend/):  python -m tests.test_training_service
 """
@@ -104,8 +104,16 @@ def flight(db, name, turn=0.0):
     return survey
 
 
+def make_all(db, survey, options) -> list[str]:
+    """The folders' names, without the flight's name they all begin with."""
+    names = training_service.make(training_service.flight(db, survey), options)
+    assert all(name.startswith(f"{survey.results_folder}_") for name in names)
+    return [name.removeprefix(f"{survey.results_folder}_") for name in names]
+
+
 def make(db, survey, options) -> str:
-    return training_service.make(training_service.flight(db, survey), options)
+    (name,) = make_all(db, survey, options)  # one file type: one folder
+    return name
 
 
 def root(survey) -> Path:
@@ -113,7 +121,7 @@ def root(survey) -> Path:
 
 
 def find(survey, name) -> Path:
-    return training_service.find(root(survey), name)
+    return training_service.find(root(survey), f"{survey.results_folder}_{name}")
 
 
 def table(folder: Path) -> list[dict]:
@@ -164,9 +172,9 @@ def test_whole_map(db):
 
 def test_field_and_empty(db):
     survey = flight(db, "field")
-    options = Options(tile_px=256)
+    options = Options(tile_px=256, format="jpg")
     name = make(db, survey, options)
-    assert name == "RGB_Detailed_256px"
+    assert name == "RGB"
     folder = find(survey, name)
     rows = table(folder)
     with rasterio.open(results_service.outputs_dir(survey) / "orthomosaic_odm.tif") as src:
@@ -192,17 +200,72 @@ def test_field_and_empty(db):
     assert any(real[y:y + 256, x:x + 256].all() and full[:3, y:y + 256, x:x + 256].max() < 10 or
                (full[0, y:y + 256, x:x + 256] == 3).mean() > 0.75 for x, y in kept)
 
-    path, outline = training_service.check(training_service.flight(db, survey), options)
-    guess = training_service.estimate(path, outline, options)
+    source = training_service.flight(db, survey)
+    path, outline = training_service.check(source, options)
+    guess = training_service.estimate(source, path, outline, options)
     info = json.loads((folder / "dataset.json").read_text())
     assert guess["images"] + guess["left_out"] == info["images"] + info["left_out"] == guess["rows"] * guess["columns"]
     assert abs(guess["images"] - info["images"]) <= 1
-    assert all(row["file"].startswith(f"{survey.results_folder}_RGB_Detailed_256px_r") for row in rows)
+    assert all(row["file"] == f"{survey.results_folder}_r{int(row['row']):03d}_c{int(row['column']):03d}.jpg" for row in rows)
 
     # 0: only full pictures; the quick map has no transparency but a "no data" value
-    for kind in ("detailed", "quick"):
+    for kind, called in (("detailed", "PNG_2"), ("quick", "Quick_PNG")):  # 2: RGB holds other pieces
         full_only = make(db, survey, replace(options, kind=kind, max_empty_percent=0, format="png"))
+        assert full_only == called
         assert {row["filled_percent"] for row in table(find(survey, full_only))} == {"100.0"}
+
+
+def test_jpg_and_tiff(db):
+    """One run, two folders: the same pieces under the same names."""
+    survey = flight(db, "both", 3.0)
+    options = Options(tile_px=256)
+    assert options.format == "both"
+    source = training_service.flight(db, survey)
+    said = training_service.estimate(source, *training_service.check(source, options), options)["folders"]
+    assert make_all(db, survey, options) == ["RGB", "TIF"] and said == [f"{survey.results_folder}_{e}" for e in ("RGB", "TIF")]
+    jpg, tif = find(survey, "RGB"), find(survey, "TIF")
+    rows = table(jpg)
+    assert len(rows) > 5 and [{**r, "file": r["file"].replace(".jpg", ".tif")} for r in rows] == table(tif)
+    for folder, form in ((jpg, "jpg"), (tif, "tif")):
+        info = json.loads((folder / "dataset.json").read_text())
+        files = sorted(p.name for p in (folder / "images").iterdir())
+        assert files == sorted(r["file"] for r in table(folder)) and {f[-4:] for f in files} == {f".{form}"}
+        assert info["name"] == folder.name and info["options"]["format"] == form and info["images"] == len(files)
+        assert info["size_bytes"] == sum(p.stat().st_size for p in (folder / "images").iterdir())
+    with rasterio.open(results_service.outputs_dir(survey) / "orthomosaic_odm.tif") as src:
+        for row in rows:
+            with rasterio.open(tif / "images" / row["file"].replace(".jpg", ".tif")) as tile:
+                colours, there = tile.read([1, 2, 3]).astype(int), tile.read(4) > 0
+                assert tile.transform.almost_equals(src.transform * rasterio.Affine.translation(int(row["x"]), int(row["y"])), 1e-6)
+            picture = np.moveaxis(np.asarray(Image.open(jpg / "images" / row["file"])).astype(int), -1, 0)
+            assert np.abs(picture - colours)[:, there].mean() < 6  # the same place (noise is the hardest there is for a JPG)
+    # each has its own ZIP, named and packed like the folder
+    assert {name.split("/")[0] for name, _ in training_service.archive_files(tif)} == {tif.name}
+    assert [s["name"] for s in training_service.sets(root(survey))] == said
+
+
+def test_numbers(db):
+    """Folders with the same number hold the same pieces, whenever they were made."""
+    survey = flight(db, "numbers")
+    options = Options(tile_px=256, format="jpg")
+    assert make(db, survey, options) == "RGB"
+    assert make(db, survey, replace(options, format="tif")) == "TIF"  # made later, with the same settings
+    stems = [{r["file"][:-4] for r in table(find(survey, name))} for name in ("RGB", "TIF")]
+    assert stems[0] == stems[1]
+    assert make(db, survey, replace(options, format="tif", tile_px=512)) == "TIF_2"  # other pieces
+    assert make(db, survey, options) == "RGB_3"  # RGB is there, and TIF_2 holds other pieces than these
+    assert make_all(db, survey, replace(options, format="both", tile_px=512)) == ["RGB_4", "TIF_4"]
+    four = {r["file"] for r in table(find(survey, "RGB_4"))}
+    assert all(f.startswith(f"{survey.results_folder}_4_r") for f in four)  # no two pictures of a flight have one name
+    names = [r["file"] for s in training_service.sets(root(survey)) for r in table(root(survey) / s["name"])]
+    assert len(names) == len(set(names))
+    # other layers and maps say so in their names
+    assert make(db, survey, Options(layer="NDVI", format="tif", tile_px=512)) == "NDVI_TIF"
+    assert make_all(db, survey, Options(kind="quick", tile_px=512)) == ["Quick_RGB", "Quick_TIF"]
+    # a map made again is another map, also with the same settings
+    full = results_service.outputs_dir(survey) / "orthomosaic_odm.tif"
+    os.utime(full, (time.time() + 100, time.time() + 100))
+    assert make(db, survey, replace(options, format="png")) == "PNG_5"
 
 
 def test_white_background(db):
@@ -258,16 +321,17 @@ def test_small_map_and_limits(db):
 
 def test_kept_labels(db):
     survey = flight(db, "labels")
-    options = Options(tile_px=512)
+    options = Options(tile_px=512, format="jpg")
     first = find(survey, make(db, survey, options))
     label = first / "images" / table(first)[0]["file"].replace(".jpg", ".txt")
     label.write_text("0 0.5 0.5 0.1 0.1")
-    assert make(db, survey, options) == "RGB_Detailed_512px_2"  # not over the first
-    assert label.exists() and {s["name"] for s in training_service.sets(root(survey))} == {"RGB_Detailed_512px", "RGB_Detailed_512px_2"}
+    assert make(db, survey, options) == "RGB_2"  # not over the first
+    assert label.exists() and [s["name"][-5:] for s in training_service.sets(root(survey))] in (["RGB_2", "s_RGB"], ["s_RGB", "RGB_2"])
     assert training_service.delete(first) == 1 and label.exists() and not list(first.rglob("*.jpg"))
-    second = find(survey, "RGB_Detailed_512px_2")
+    second = find(survey, "RGB_2")
     assert training_service.delete(second) == 0 and not second.exists()
-    assert training_service.sets(root(survey)) == [] and make(db, survey, options) == "RGB_Detailed_512px_2"
+    # the first folder still has the label: nothing new goes into it, or beside it under its number
+    assert training_service.sets(root(survey)) == [] and make_all(db, survey, replace(options, format="both")) == ["RGB_2", "TIF_2"]
 
 
 def test_zip_of_many_files():
@@ -317,7 +381,8 @@ def test_api(db):
     assert [(m["kind"], m["layer"], m["picture"]) for m in about["maps"]] == [
         ("detailed", "RGB", True), ("detailed", "NDVI", False), ("quick", "RGB", True)]
     assert abs(about["maps"][0]["gsd_cm"] - 5) < 1e-6
-    assert call("POST", f"{at}/estimate", json={"tile_px": 256}).json()["images"] > 0
+    guess = call("POST", f"{at}/estimate", json={"tile_px": 256}).json()
+    assert guess["images"] > 0 and guess["folders"] == [f"{survey.results_folder}_RGB", f"{survey.results_folder}_TIF"]
     for bad in ({"tile_px": 100}, {"overlap_percent": 90}, {"layer": "NDVI"}, {"layer": "../x"}, {"format": "gif"}):
         assert call("POST", f"{at}/estimate", json=bad).status_code == 422
         assert call("POST", f"{at}/sets", json=bad).status_code == 422
@@ -336,7 +401,13 @@ def test_api(db):
     job = db.get(models.ProcessingJob, job_id)
     assert job.status == "COMPLETED" and queue_service.kind(job) == "training"
 
-    (made,) = call("GET", at).json()["sets"]
+    made, tiff = call("GET", at).json()["sets"]
+    assert [made["name"], tiff["name"]] == guess["folders"] and made["images"] == tiff["images"]
+    assert (made["options"]["format"], tiff["options"]["format"]) == ("jpg", "tif")
+    assert call("POST", f"{at}/estimate", json={"tile_px": 256}).json()["folders"][0].endswith("_RGB_2")
+    small = call("GET", f"{at}/sets/{tiff['name']}/images/{tiff['samples'][0]}?small=true")
+    assert Image.open(io.BytesIO(small.content)).format == "WEBP"
+    assert call("DELETE", f"{at}/sets/{tiff['name']}").json()["files_left"] == 0
     base = f"{at}/sets/{made['name']}"
     picture = call("GET", f"{base}/images/{made['samples'][0]}")
     assert picture.status_code == 200 and Image.open(io.BytesIO(picture.content)).size == (256, 256)
@@ -346,6 +417,7 @@ def test_api(db):
         assert call("GET", path).status_code == 404
     archive = call("GET", f"{base}/download")
     assert int(archive.headers["content-length"]) == len(archive.content)
+    assert archive.headers["content-disposition"].endswith(f"''{made['name']}.zip")
     with zipfile.ZipFile(io.BytesIO(archive.content)) as z:
         assert z.testzip() is None and len(z.namelist()) == made["images"] + 2
     assert {call(m, p, "sam").status_code for m, p in (("GET", f"{base}/download"), ("DELETE", base))} == {403}
@@ -353,8 +425,8 @@ def test_api(db):
     assert call("GET", at).json()["sets"] == []
 
     # thumbnails of measured layers are drawn in the app's colours
-    name = make(db, survey, Options(layer="NDVI", format="tif", tile_px=512))
-    file = table(find(survey, name))[0]["file"]
+    (name,) = training_service.make(training_service.flight(db, survey), Options(layer="NDVI", format="tif", tile_px=512))
+    file = table(root(survey) / name)[0]["file"]
     assert Image.open(io.BytesIO(call("GET", f"{at}/sets/{name}/images/{file}?small=true").content)).format == "WEBP"
 
     # a run that can't make anything says why
@@ -437,13 +509,14 @@ def check_disk(call):
 
     job = cut(at, options)
     assert job["status"] == "COMPLETED" and job["progress"]["percent"] == 100 and job["steps"][0]["status"] == "complete"
-    (made,) = call("GET", at).json()["sets"]
-    assert made["name"] == "256px" and abs(made["images"] - guess["images"]) <= 1
-    assert made["samples"][0].startswith("0523-100ft_256px_r001_c")
-    info = json.loads((folder / "256px" / "dataset.json").read_text())
+    made, tiff = call("GET", at).json()["sets"]
+    assert [made["name"], tiff["name"]] == guess["folders"] == ["0523-100ft_RGB", "0523-100ft_TIF"]
+    assert abs(made["images"] - guess["images"]) <= 1 and made["images"] == tiff["images"]
+    assert made["samples"][0].startswith("0523-100ft_r001_c") and tiff["samples"][0][:-4] == made["samples"][0][:-4]
+    info = json.loads((folder / "0523-100ft_TIF" / "dataset.json").read_text())
     assert info["orthophoto"] == "0523-100ft.tif" and info["crs"] == UTM
-    with zipfile.ZipFile(io.BytesIO(call("GET", f"{at}/sets/256px/download").content)) as z:
-        assert z.testzip() is None and "0523-100ft_256px/tiles.csv" in z.namelist()
+    with zipfile.ZipFile(io.BytesIO(call("GET", f"{at}/sets/0523-100ft_TIF/download").content)) as z:
+        assert z.testzip() is None and "0523-100ft_TIF/tiles.csv" in z.namelist()
     failed = cut(at, {**options, "tile_px": 4096, "max_empty_percent": 0})
     assert failed["status"] == "FAILED" and "full enough" in failed["error_message"] and failed["steps"][0]["status"] == "failed"
 
@@ -451,19 +524,19 @@ def check_disk(call):
     with rasterio.open(_TMP / "grey.tif", "w", driver="GTiff", width=700, height=700, count=1, dtype="uint8") as dst:
         dst.write(rng.integers(20, 200, (1, 700, 700), dtype=np.uint8))
     assert add("grey.tif", (_TMP / "grey.tif").read_bytes()).status_code == 201
-    for form in ("jpg", "tif"):
-        assert cut("orthophotos/grey", {**options, "format": form})["status"] == "COMPLETED"
+    assert cut("orthophotos/grey", options)["status"] == "COMPLETED"
     grey = call("GET", "orthophotos/grey").json()
     assert grey["maps"][0]["gsd_cm"] is None and [s["images"] for s in grey["sets"]] == [9, 9]
-    rows = table(training_orthophotos.settings.training_dir / "grey" / "256px")
+    rows = table(training_orthophotos.settings.training_dir / "grey" / "grey_RGB")
     assert rows[0]["centre_longitude"] == "" and rows[-1]["x"] == "444"
     for made in grey["sets"]:
         res = call("GET", f"orthophotos/grey/sets/{made['name']}/images/{made['samples'][0]}?small=true")
         assert Image.open(io.BytesIO(res.content)).format == "WEBP"
 
-    (folder / "256px" / "images" / "labels.json").write_text("{}")
+    (folder / "0523-100ft_RGB" / "images" / "labels.json").write_text("{}")
     assert call("DELETE", at).json() == {"deleted": "0523-100ft", "files_left": 1}
-    assert (folder / "256px" / "images" / "labels.json").exists() and not list(folder.rglob("*.jpg"))
+    assert (folder / "0523-100ft_RGB" / "images" / "labels.json").exists() and not list(folder.rglob("*.jpg"))
+    assert not list(folder.rglob("*.tif"))
     assert call("DELETE", "orthophotos/grey").json()["files_left"] == 0
     assert [o["id"] for o in call("GET", "orthophotos").json()] == ["0523-100ft_2"] and tif.read_bytes() == content
 
@@ -474,6 +547,8 @@ def main():
         test_starts()
         test_whole_map(db)
         test_field_and_empty(db)
+        test_jpg_and_tiff(db)
+        test_numbers(db)
         test_white_background(db)
         test_small_map_and_limits(db)
         test_kept_labels(db)

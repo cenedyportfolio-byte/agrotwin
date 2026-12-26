@@ -245,8 +245,9 @@ last admin. Switching an account off instead keeps everything.
    (JPG, PNG or TIFF) for labelling and for training a model, such as a weed
    detector. The orthophoto is a flight's map or a TIFF from your own disk, and
    is never changed. Choose the size, the overlap, and the field line or the
-   whole map; empty images are left out. Each set downloads as one ZIP, with a
-   table of where every image lies on the map.
+   whole map; empty images are left out. One run makes two folders with the same
+   pieces, `<orthophoto>_RGB` (JPG) and `<orthophoto>_TIF`; each downloads as a
+   ZIP, with a table of where every image lies on the map.
 
 ## Mobile application
 

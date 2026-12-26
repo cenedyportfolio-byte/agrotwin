@@ -627,21 +627,22 @@ Where the memory is read: on Windows with `GlobalMemoryStatusEx`; on Linux from 
 
 **What it does.** An admin cuts an orthophoto into square images, to label them (weeds, for example) and to train a model with. The orthophoto is one of a flight's maps, or a TIFF added from the admin's own disk. It is only read: the full maps, the cropped copies (3.10) and the field map don't change.
 
-- **Choices:** the map and its layer; the part inside the field outline (the same line as the cropped copies) or the whole map; the image size (1024 pixels to start with, the size AgroTwin's own detector looks at a map in); the overlap; JPG, PNG or TIFF; how empty an image may be. The page says about how many images that makes before anything is cut.
+- **Choices:** the map and its layer; the part inside the field outline (the same line as the cropped copies) or the whole map; the image size (1024 pixels to start with, the size AgroTwin's own detector looks at a map in); the overlap; the file type; how empty an image may be. The page says about how many images that makes, and in which folders, before anything is cut.
+- **Folders:** one for each file type, named after the orthophoto: `<orthophoto>_RGB` (JPG, for labelling) and `<orthophoto>_TIF` (TIFF). Both are made in one run unless only one type is chosen (`_PNG` for PNG). Other maps than the detailed RGB one are named too: `<orthophoto>_Quick_RGB`, `<orthophoto>_NDVI_TIF`. Inside, `images/` holds the images, so that labelling tools and YOLO find their `labels/` folder beside it.
 - **Edges:** the images cover all of the map. Where the last one of a row or column would stick out, it is moved back inside, or filled up with a mirror image of its own pixels.
 - **Empty images** are left out. Empty is what the map's transparency, mask or "no data" value says, and what lies outside the outline, so dark soil and shadows are not empty. Only a file with none of these is judged by colour: plain black or plain white.
 - **Where an image lies:** `tiles.csv` has each image's place in the map, in pixels and in coordinates. `dataset.json` has the settings. TIFF images also carry their own position and keep all the map's bands. Layers that hold measurements (bands, NDVI, heights) can only be cut to TIFF.
-- **Nothing is written over:** the same settings again make another set (`..._2`). Deleting a set deletes the images it was made with; labels saved in its folder stay. Deleting the flight deletes everything in its folder.
+- **Nothing is written over:** cutting again makes `..._RGB_2` and `..._TIF_2`. Folders with the same number hold the same pieces under the same names, also when they were made at different times (`_fingerprint`, `_names`), so a label made on a JPG fits the TIFF. Deleting a set deletes the images it was made with; labels saved in its folder stay. Deleting the flight deletes everything in its folder.
 
 | Part | Code |
 |---|---|
 | Page (admins) | `frontend/app/training/page.tsx`, and in `frontend/components/training/`: `TrainingImages.tsx` (the form and the job), `AddedOrthophotos.tsx` (files from a disk), `TrainingSets.tsx` (the images made) |
-| Cutting | `backend/app/services/training_service.py`: `flight`, `check`, `estimate`, `make`, `_grid`, `_seen` |
+| Cutting | `backend/app/services/training_service.py`: `flight`, `check`, `estimate`, `make`, `_names`, `_grid`, `_seen` |
 | Orthophotos from a disk | `backend/app/services/training_orthophotos.py`: `begin`, `add_piece`, `finish`, `cancel`, `start`. The page sends the file in pieces of 32 MB (`api.addTrainingOrthophoto`), so it can be of any size, and carries on where it stopped when the connection breaks. |
 | Jobs | For a flight: a job in the quick line (`processing_service.run_training_job`, step `training_tiles`), so a map is never cut while it is being made again. Files from a disk are cut one at a time on a thread of their own; those jobs are kept in memory, not in the database. |
 | The ZIP | `training_service.archive_files` and `zip_stream.py` (`hold_open=False`: a set can have thousands of files) |
 | API routes (admins) | `backend/app/routers/training.py`, listed in 6.1 |
-| Saved in | `Training/` in the flight's maps folder, or `data/training/<name>/` for a file from a disk (6.6). One set: `RGB_Detailed_1024px/images/<flight>_RGB_Detailed_1024px_r003_c005.jpg`, `tiles.csv`, `dataset.json`. |
+| Saved in | `Training/` in the flight's maps folder, or `data/training/<name>/` for a file from a disk (6.6). One set: `<orthophoto>_RGB/images/<orthophoto>_r003_c005.jpg`, `tiles.csv`, `dataset.json`. |
 | Tests | `backend/tests/test_training_service.py` |
 
 ---
@@ -1270,7 +1271,8 @@ data/
   results/<date>_<user>_<number>_<flight name>/
                                    a flight's maps: *_quick.tif, *_odm.tif, band maps, odm_report.pdf
     Cropped_Detailed/, Cropped_Quick/   copies cut along the field outline (3.10)
-    Training/<set>/                square images for labelling, tiles.csv, dataset.json (3.27)
+    Training/<orthophoto>_RGB/, Training/<orthophoto>_TIF/
+                                   square images for labelling, tiles.csv, dataset.json (3.27)
   surveys/<survey id>/
     rgb/                           uploaded photos
     outputs/                       maps of flights made before results/ existed
@@ -1319,7 +1321,7 @@ Photos from DJI mission folders on a drive are registered where they are, not co
 | `test_results_folder.py` | The results folders' names and numbers; the detailed map's PDF report | 3.9, 6.6 |
 | `test_storage_paths.py` | Stored paths after the project moves | 4.4 |
 | `test_tile_splats_spz.py` | The splat file writer | 3.17 |
-| `test_training_service.py` | Training OP: every part of the map gets into an image, positions, edges, the outline, empty images, layers, labels kept, the ZIP, orthophotos from a disk, who may use it | 3.27 |
+| `test_training_service.py` | Training OP: every part of the map gets into an image, positions, edges, the outline, empty images, layers, the JPG and TIFF folders and their names, labels kept, the ZIP, orthophotos from a disk, who may use it | 3.27 |
 | `test_weed_service.py` | Rows, canopy and weed candidates | 3.13 |
 
 **Mobile app.** Jest tests in `mobile/tests/`. Run `npm test` in `mobile/`.

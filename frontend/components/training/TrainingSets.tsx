@@ -14,7 +14,10 @@ export function TrainingSets({ where, id, sets }: { where: TrainingWhere; id: st
   const qc = useQueryClient();
   const remove = useMutation({
     mutationFn: (name: string) => api.deleteTrainingSet(where, id, name),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["training-source", where, id] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["training-source", where, id] });
+      qc.invalidateQueries({ queryKey: ["training-estimate", where, id] }); // a folder's name may be free again
+    },
   });
   const left = remove.data?.files_left ?? 0;
   return (

@@ -132,12 +132,12 @@ def get_job(where: Where, source_id: str, db: Session = Depends(get_db)):
 
 @router.post("/{where}/{source_id}/estimate", response_model=schemas.TrainingEstimateOut)
 def estimate_images(payload: schemas.TrainingOptions, source: Source = Depends(_source), db: Session = Depends(get_db)):
-    """About how many images these settings make. Writes nothing."""
+    """About how many images these settings make, and in which folders. Writes nothing."""
     options = Options(**payload.model_dump())
     try:
         path, outline = training_service.check(source, options)
         db.close()  # the first look at a big map takes seconds
-        return training_service.estimate(path, outline, options)
+        return training_service.estimate(source, path, outline, options)
     except TrainingProblem as exc:
         raise HTTPException(422, str(exc)) from exc
 
@@ -145,7 +145,7 @@ def estimate_images(payload: schemas.TrainingOptions, source: Source = Depends(_
 @router.post("/{where}/{source_id}/sets", response_model=schemas.ProcessingJobOut, status_code=202)
 def make_set(where: Where, payload: schemas.TrainingOptions, source: Source = Depends(_source),
              db: Session = Depends(get_db)):
-    """Queues a new set of images. The orthophoto and earlier sets are not changed."""
+    """Queues new images: a set for each file type. The orthophoto and earlier sets are not changed."""
     options = Options(**payload.model_dump())
     try:
         training_service.check(source, options)  # says now what is wrong, not after the wait
@@ -165,15 +165,15 @@ def make_set(where: Where, payload: schemas.TrainingOptions, source: Source = De
 
 
 @router.get("/{where}/{source_id}/sets/{name}/download")
-def download_set(folder: Path = Depends(_set), source: Source = Depends(_source), db: Session = Depends(get_db)):
+def download_set(folder: Path = Depends(_set), db: Session = Depends(get_db)):
     """The set in one ZIP, made while it is sent."""
     from app.services.zip_stream import ZipStream
 
-    archive = ZipStream(training_service.archive_files(source.label, folder), hold_open=False)
+    archive = ZipStream(training_service.archive_files(folder), hold_open=False)
     db.close()  # sending can take minutes: no database connection stays taken through it
     return StreamingResponse(archive, media_type="application/zip", headers={
         "Content-Length": str(archive.size),
-        "Content-Disposition": f"attachment; filename*=utf-8''{quote(f'{source.label}_{folder.name}.zip')}"})
+        "Content-Disposition": f"attachment; filename*=utf-8''{quote(f'{folder.name}.zip')}"})
 
 
 @router.get("/{where}/{source_id}/sets/{name}/images/{file}")

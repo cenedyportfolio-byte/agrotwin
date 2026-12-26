@@ -2,10 +2,17 @@
 and for training a model such as the weed detector. The orthophoto is one of a
 flight's maps, or a file added from somebody's disk (training_orthophotos).
 
-    <the flight's maps>/Training/RGB_Detailed_1024px/
-        images/<flight>_RGB_Detailed_1024px_r003_c005.jpg
+    <the flight's maps>/Training/
+        <orthophoto>_RGB/    the pictures as JPG, for labelling
+        <orthophoto>_TIF/    the same pieces as TIFF, with their position
+    in each:
+        images/<orthophoto>_r003_c005.jpg
         tiles.csv     where each picture lies: pixels in the map, coordinates
         dataset.json  the settings, the map's coordinate system and pixel grid
+
+<orthophoto> is the flight's name in files (results_service.label) or the added
+file's name; for other maps than the detailed RGB one with the map in it, as in
+<orthophoto>_Quick_RGB or <orthophoto>_NDVI_TIF.
 
 - The full map is only read, one picture at a time, so a map of any size fits
   in memory. A flight's map can be cut inside the field outline: the same line
@@ -18,13 +25,16 @@ flight's maps, or a file added from somebody's disk (training_orthophotos).
   and the outline, not on dark colours: shadows and dark soil are not "empty".
   Only a file with none of these is judged by colour: a plain black or a plain
   white area counts as background.
-- A set is never written over: labels are often saved next to the pictures. The
-  same settings again make ..._2. Deleting a set leaves files it didn't make.
+- A folder is never written over: labels are often saved next to the pictures.
+  Cutting again makes ..._RGB_2 and ..._TIF_2. Folders with the same number hold
+  the same pieces under the same names, so a label made on a JPG fits the TIFF.
+  Deleting a set leaves files it didn't make.
 """
 
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import logging
@@ -33,7 +43,7 @@ import os
 import shutil
 import threading
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -51,6 +61,7 @@ log = logging.getLogger(__name__)
 SOURCES = {**crop_service.SOURCES, "imported": ("manual_import",)}
 WORD = {**crop_service.WORD, "imported": "Imported"}
 FOLDER = "Training"
+ENDING = {"jpg": "RGB", "png": "PNG", "tif": "TIF"}  # of a set's folder, by the type of its files
 IMAGES, TABLE, INFO = "images", "tiles.csv", "dataset.json"
 MAX_TILES = 50_000  # a ZIP lists at most 65,535 files
 MIN_FREE_BYTES = 2 * 1024**3  # the disk also holds the database
@@ -71,7 +82,7 @@ class Options:
     area: str = "field"  # field: inside the outline | full: the whole map
     tile_px: int = 1024
     overlap_percent: int = 0
-    format: str = "jpg"  # jpg | png | tif
+    format: str = "both"  # jpg | png | tif | both: a folder with JPG and one with TIFF
     quality: int = 95  # of a JPG
     edges: str = "shift"  # shift | mirror
     max_empty_percent: int = 70  # a picture with more of it empty is left out
@@ -255,8 +266,9 @@ def _small_mask(path: str, _mtime: int) -> np.ndarray:
         return _seen(src, src.read(out_shape=(src.count, *size), resampling=Resampling.nearest))[0]
 
 
-def estimate(path: Path, outline: dict | None, options: Options) -> dict:
-    """How many pictures these settings make, counted on a reduced copy of the map."""
+def estimate(source: Source, path: Path, outline: dict | None, options: Options) -> dict:
+    """How many pictures these settings make, counted on a reduced copy of the
+    map, and the names of the folders they would be put in."""
     import rasterio
     from rasterio.features import geometry_mask
 
@@ -264,6 +276,7 @@ def estimate(path: Path, outline: dict | None, options: Options) -> dict:
         line = crop_service.pixel_outline(src, outline) if outline else None
         tiles = _grid(src, line, options)
         width, height = src.width, src.height
+    _, folders = _names(source, options, _fingerprint(path, line, options))
     with _mask_lock:
         mask = _small_mask(str(path), path.stat().st_mtime_ns)
     fx, fy = mask.shape[1] / width, mask.shape[0] / height
@@ -278,7 +291,7 @@ def estimate(path: Path, outline: dict | None, options: Options) -> dict:
         share = (total[d, c] - total[b, c] - total[d, a] + total[b, a]) / ((c - a) * (d - b))
         kept += not _too_empty(share * t.width * t.height / options.tile_px**2, options)
     return {"rows": max((t.row for t in tiles), default=-1) + 1, "columns": max((t.col for t in tiles), default=-1) + 1,
-            "images": kept, "left_out": len(tiles) - kept}
+            "images": kept, "left_out": len(tiles) - kept, "folders": list(folders.values())}
 
 
 # ---------------------------------------------------------------------------
@@ -340,14 +353,37 @@ def _save(src, data: np.ndarray, tile: Tile, path: Path, options: Options) -> No
         dst.write(data)
 
 
-def _free_name(here: Path, options: Options) -> str:
-    made_from = f"{options.layer}_{WORD[options.kind]}_" if options.kind in WORD else ""
-    base = f"{made_from}{options.tile_px}px"
-    n, name = 1, base
-    while (here / name).exists():
+def _fingerprint(path: Path, line, options: Options) -> str:
+    """The same for two sets that hold the same pieces of the same map."""
+    file = path.stat()
+    what = [path.name, file.st_size, int(file.st_mtime), line.wkb_hex if line is not None else None,
+            options.tile_px, options.overlap_percent, options.edges, options.max_empty_percent]
+    return hashlib.sha256(json.dumps(what).encode()).hexdigest()[:16]
+
+
+def _pieces_in(folder: Path) -> str | None:
+    """_fingerprint of the set in this folder; None when it is no set of ours (any more)."""
+    try:
+        return json.loads((folder / INFO).read_text(encoding="utf-8"))["pieces"]
+    except (OSError, ValueError, LookupError, TypeError):
+        return None
+
+
+def _names(source: Source, options: Options, pieces: str) -> tuple[str, dict[str, str]]:
+    """What the pictures' names begin with, and the new folder of each file
+    type. They get the first number where none of these folders exists and the
+    folders of the other file types, if any, hold the same `pieces`."""
+    base = "_".join([source.label, *([WORD[options.kind]] if options.kind in ("quick", "imported") else ()),
+                     *([options.layer] if options.layer not in ("", "RGB") else ())])
+    wanted = ("jpg", "tif") if options.format == "both" else (options.format,)
+    n = 1
+    while True:
+        number = f"_{n}" if n > 1 else ""
+        folders = {form: f"{base}_{ending}{number}" for form, ending in ENDING.items()}
+        if not any((source.root / name).exists() and (form in wanted or _pieces_in(source.root / name) != pieces)
+                   for form, name in folders.items()):
+            return base + number, {form: folders[form] for form in wanted}
         n += 1
-        name = f"{base}_{n}"
-    return name
 
 
 def run(source: Source, options: Options) -> None:
@@ -365,37 +401,43 @@ def run(source: Source, options: Options) -> None:
                             "The orthophoto was not changed.", f"{type(exc).__name__}: {exc}") from exc
 
 
-def make(source: Source, options: Options) -> str:
-    """Cuts the pictures of one set and returns its name. A set shows up only
-    when it is complete."""
+def make(source: Source, options: Options) -> list[str]:
+    """Cuts the pictures, in one folder for each file type, and returns the
+    folders' names. A folder shows up only when it is complete."""
     import rasterio
     from rasterio.warp import transform as to_lonlat
 
     path, outline = check(source, options)
-    here, label = source.root, source.label
+    here = source.root
     here.mkdir(parents=True, exist_ok=True)
     for old in here.glob("*.part"):  # left by a run that was cut off; a source has one job at a time
         shutil.rmtree(old, ignore_errors=True)
-    name = _free_name(here, options)
-    part = here / f"{name}.part"
-    (part / IMAGES).mkdir(parents=True)
+    parts: dict[str, Path] = {}
     try:
-        rows, size, left_out = [], 0, 0
         with rasterio.open(path) as src:
             line = crop_service.pixel_outline(src, outline) if outline else None
             tiles = _grid(src, line, options)
+            pieces = _fingerprint(path, line, options)
+            begin, names = _names(source, options, pieces)
+            each = {form: replace(options, format=form) for form in names}
+            for form, name in names.items():
+                parts[form] = here / f"{name}.part"
+                (parts[form] / IMAGES).mkdir(parents=True)
+            rows, size, left_out = [], dict.fromkeys(names, 0), 0
             for i, tile in enumerate(tiles, 1):
-                if i % 50 == 1 and shutil.disk_usage(part).free < MIN_FREE_BYTES:
+                if i % 50 == 1 and shutil.disk_usage(here).free < MIN_FREE_BYTES:
                     raise TrainingProblem("Stopped: the disk with AgroTwin's data is almost full.")
                 data, filled = _read(src, line, tile, options)
                 if _too_empty(filled, options):
                     left_out += 1
                 else:
-                    file = part / IMAGES / f"{label}_{name}_r{tile.row + 1:03d}_c{tile.col + 1:03d}.{options.format}"
-                    _save(src, data, tile, file, options)
-                    size += file.stat().st_size
+                    picture = f"{begin}_r{tile.row + 1:03d}_c{tile.col + 1:03d}"
+                    for form, part in parts.items():
+                        file = part / IMAGES / f"{picture}.{form}"
+                        _save(src, data, tile, file, each[form])
+                        size[form] += file.stat().st_size
                     x, y = src.transform * (tile.x + options.tile_px / 2, tile.y + options.tile_px / 2)
-                    rows.append([file.name, tile.row + 1, tile.col + 1, tile.x, tile.y, options.tile_px, options.tile_px,
+                    rows.append([picture, tile.row + 1, tile.col + 1, tile.x, tile.y, options.tile_px, options.tile_px,
                                  round(filled * 100, 1), x, y])
                 progress.report(i, len(tiles), "pieces of the map")
             if not rows:
@@ -404,24 +446,29 @@ def make(source: Source, options: Options) -> str:
             lon, lat = to_lonlat(src.crs, "EPSG:4326", [r[-2] for r in rows], [r[-1] for r in rows]) if src.crs \
                 else ([], [])
             info = {
-                "name": name, **source.about, "made_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                "map": path.name, "images": len(rows), "left_out": left_out, "size_bytes": size,
+                **source.about, "made_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "map": path.name, "images": len(rows), "left_out": left_out,
                 "gsd_cm": _gsd_cm(src), "crs": src.crs.to_string() if src.crs else None,
                 # map coordinates = transform * (x, y in the map's pixels): places a label on the field
-                "transform": list(src.transform)[:6], "options": asdict(options),
+                "transform": list(src.transform)[:6], "pieces": pieces,
             }
-        with (part / TABLE).open("w", newline="", encoding="utf-8") as fh:
-            table = csv.writer(fh)
-            table.writerow(["file", "row", "column", "x", "y", "width", "height", "filled_percent",
-                            "centre_map_x", "centre_map_y", "centre_longitude", "centre_latitude"])
-            table.writerows([*r[:-2], *((round(r[-2], 3), round(r[-1], 3), round(lon[i], 8), round(lat[i], 8))
-                                        if lon else ("",) * 4)] for i, r in enumerate(rows))
-        (part / INFO).write_text(json.dumps(info, indent=2, ensure_ascii=False), encoding="utf-8")
-        os.replace(part, here / name)
+        for form, part in parts.items():
+            with (part / TABLE).open("w", newline="", encoding="utf-8") as fh:
+                table = csv.writer(fh)
+                table.writerow(["file", "row", "column", "x", "y", "width", "height", "filled_percent",
+                                "centre_map_x", "centre_map_y", "centre_longitude", "centre_latitude"])
+                table.writerows([f"{r[0]}.{form}", *r[1:-2],
+                                 *((round(r[-2], 3), round(r[-1], 3), round(lon[i], 8), round(lat[i], 8))
+                                   if lon else ("",) * 4)] for i, r in enumerate(rows))
+            (part / INFO).write_text(json.dumps({"name": names[form], **info, "size_bytes": size[form],
+                                                 "options": asdict(each[form])}, indent=2, ensure_ascii=False), encoding="utf-8")
+        for form, part in parts.items():
+            os.replace(part, here / names[form])
     finally:
-        shutil.rmtree(part, ignore_errors=True)
-    log.info("training: %s: %s, %d pictures, %d left out", label, name, len(rows), left_out)
-    return name
+        for part in parts.values():
+            shutil.rmtree(part, ignore_errors=True)
+    log.info("training: %s: %d pictures, %d left out", ", ".join(names.values()), len(rows), left_out)
+    return list(names.values())
 
 
 # ---------------------------------------------------------------------------
@@ -435,7 +482,7 @@ def _files(folder: Path) -> list[str]:
 
 
 def sets(root: Path) -> list[dict]:
-    """The sets in this folder, the newest first."""
+    """The sets in this folder, the newest first; those made together by name."""
     out = []
     for path in root.glob(f"*/{INFO}") if root.is_dir() else ():
         if path.parent.suffix == ".part":
@@ -449,7 +496,7 @@ def sets(root: Path) -> list[dict]:
                         "samples": [files[int(i * every)] for i in range(min(SAMPLES, len(files)))]})
         except (OSError, ValueError, KeyError, TypeError) as exc:  # edited by hand, or not one of ours
             log.warning("training: %s cannot be read: %s", path, exc)
-    return sorted(out, key=lambda s: s["made_at"], reverse=True)
+    return sorted(sorted(out, key=lambda s: s["name"]), key=lambda s: s["made_at"], reverse=True)
 
 
 def find(root: Path, name: str) -> Path | None:
@@ -489,11 +536,10 @@ def thumbnail(folder: Path, path: Path) -> bytes:
     return out.getvalue()
 
 
-def archive_files(label: str, folder: Path) -> list[tuple[str, Path]]:
-    """What a ZIP of the set holds, in one folder named after the flight and the set."""
-    top = f"{label}_{folder.name}"
-    return [(f"{top}/{name}", folder / name) for name in (INFO, TABLE)] + [
-        (f"{top}/{IMAGES}/{f}", path) for f in _files(folder) if (path := folder / IMAGES / f).is_file()]
+def archive_files(folder: Path) -> list[tuple[str, Path]]:
+    """What a ZIP of the set holds: its folder, as it is on the disk."""
+    return [(f"{folder.name}/{name}", folder / name) for name in (INFO, TABLE)] + [
+        (f"{folder.name}/{IMAGES}/{f}", path) for f in _files(folder) if (path := folder / IMAGES / f).is_file()]
 
 
 def delete(folder: Path) -> int:
