@@ -78,7 +78,9 @@ export default function SurveyDetailPage({ params }: { params: Promise<{ id: str
 
   const needsProcessing = !!survey && ["PENDING", "UPLOADING", "FAILED"].includes(survey.status);
   const hasImages = (images?.length ?? 0) > 0;
-  const showJob = !!job && (busy || job.status === "FAILED" || (survey?.status !== "COMPLETED" && job.status !== "COMPLETED"));
+  // training images change nothing on this page: their errors are shown on Training OP
+  const trainingJob = job?.steps[0]?.key === "training_tiles";
+  const showJob = !!job && (!trainingJob || busy) && (busy || job.status === "FAILED" || (survey?.status !== "COMPLETED" && job.status !== "COMPLETED"));
   const mutationError = [process, recompute, rebuildMosaic, detailed, remove].find((m) => m.isError)?.error as Error | undefined;
   const detailedJob = !!job && job.steps[0]?.key === "odm_prepare";
   // making the detailed map again replaces the current one (kept until the new one is made): ask first
@@ -215,6 +217,8 @@ export default function SurveyDetailPage({ params }: { params: Promise<{ id: str
                 ? hasDetailedMap
                   ? "Making the detailed map again — an hour or more; the current one stays until then"
                   : "Making the detailed map — an hour or more; the quick map stays until then"
+                : trainingJob
+                  ? "Cutting the map into training images"
                 : job.steps[0]?.key === "gcp_align"
                   ? "Lining the map up with your surveyed points"
                   : job.steps[0]?.key === "crop_maps"

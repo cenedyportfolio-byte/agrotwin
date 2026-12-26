@@ -61,8 +61,9 @@ def display_name(user: models.User) -> str:
 
 
 def _date(survey: models.Survey) -> str:
-    taken = [img.captured_at for img in survey.images if img.captured_at]
-    when = survey.survey_date or (min(taken) if taken else None) or survey.created_at or models._now()
+    # the photos (thousands of rows) are only looked at when the flight has no date of its own
+    when = (survey.survey_date or min((img.captured_at for img in survey.images if img.captured_at), default=None)
+            or survey.created_at or models._now())
     return when.strftime("%Y-%m-%d")
 
 

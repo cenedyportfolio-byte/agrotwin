@@ -168,7 +168,7 @@ Everyone signs in. Three roles:
 |---|---|---|
 | **Farmer** | only the fields of their own farm | upload flights, rename their fields, change their password |
 | **Operator** | every farm | give a field to a farmer, rebuild mosaics, recompute analyses, import processed data, manage the processing queue |
-| **Admin** | every farm | everything an operator can, plus create / switch off / delete accounts and set new passwords (Users page) |
+| **Admin** | every farm | everything an operator can, plus create / switch off / delete accounts and set new passwords (Users page), set the RAM and GPU limits (Settings) and make training images (Training OP) |
 
 On a new server, create the first admin once, from `backend/` (the password
 is asked for):
@@ -241,6 +241,12 @@ last admin. Switching an account off instead keeps everything.
    **Ask AI** button (above the zoom buttons): the places an answer talks
    about — problem spots, weed candidates, ground targets, parts of the field —
    get numbered pins, and tapping a number flies the map there.
+6. **Training OP** (`/training`, admins): cut an orthophoto into square images
+   (JPG, PNG or TIFF) for labelling and for training a model, such as a weed
+   detector. The orthophoto is a flight's map or a TIFF from your own disk, and
+   is never changed. Choose the size, the overlap, and the field line or the
+   whole map; empty images are left out. Each set downloads as one ZIP, with a
+   table of where every image lies on the map.
 
 ## Mobile application
 

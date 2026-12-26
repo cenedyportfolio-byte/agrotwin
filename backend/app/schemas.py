@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -253,6 +253,84 @@ class CroppedMapOut(BaseModel):
     folder: str
     size_bytes: int
     made_at: datetime
+
+
+class TrainingOptions(BaseModel):
+    """How to cut an orthophoto into training images (training_service.Options)."""
+
+    kind: Literal["detailed", "quick", "imported", "added"] = "detailed"
+    layer: str = "RGB"
+    area: Literal["field", "full"] = "field"
+    tile_px: int = Field(1024, ge=256, le=4096)
+    overlap_percent: int = Field(0, ge=0, le=50)
+    format: Literal["jpg", "png", "tif"] = "jpg"
+    quality: int = Field(95, ge=50, le=100)
+    edges: Literal["shift", "mirror"] = "shift"
+    max_empty_percent: int = Field(70, ge=0, le=100)
+
+
+class TrainingFlightOut(BaseModel):
+    id: str
+    name: str
+    field_name: str | None = None
+    survey_date: datetime | None = None
+
+
+class TrainingOrthophotoOut(BaseModel):
+    """An orthophoto added from somebody's disk (training_orthophotos)."""
+
+    id: str  # its folder's name in data/training/
+    size_bytes: int
+    added_at: datetime
+
+
+class TrainingUploadIn(BaseModel):
+    filename: str
+    size_bytes: int = Field(gt=0)
+
+
+class TrainingUploadOut(BaseModel):
+    upload_id: str
+    received: int  # bytes on the server: the next piece starts here
+
+
+class TrainingMapOut(BaseModel):
+    kind: str
+    layer: str
+    width: int
+    height: int
+    gsd_cm: float | None = None
+    picture: bool  # can be saved as JPG or PNG
+
+
+class TrainingSetOut(BaseModel):
+    name: str
+    folder: str
+    made_at: datetime
+    images: int
+    left_out: int
+    size_bytes: int
+    gsd_cm: float | None = None
+    options: TrainingOptions
+    samples: list[str]  # GET .../sets/{name}/images/{sample}
+
+
+class TrainingSourceOut(BaseModel):
+    maps: list[TrainingMapOut]
+    sets: list[TrainingSetOut]
+    has_outline: bool
+
+
+class TrainingEstimateOut(BaseModel):
+    rows: int
+    columns: int
+    images: int
+    left_out: int
+
+
+class TrainingDeletedOut(BaseModel):
+    deleted: str
+    files_left: int  # labels and the like, still in the folder
 
 
 class DetectionZoneOut(BaseModel):

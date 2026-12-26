@@ -32,17 +32,25 @@ FILE_MODE = 0o100644 << 16  # a file everybody may read: what a ZIP made on Unix
 @dataclass
 class _Entry:
     name: bytes
-    file: BinaryIO
+    path: Path
+    file: BinaryIO | None  # None: opened each time it is read
     size: int
     stamp: tuple[int, int]  # time and date, as MS-DOS packs them
     position: int = 0  # of its header in the ZIP
     checksum: int = 0
 
     def blocks(self) -> Iterator[bytes]:
-        self.file.seek(0)
+        if self.file is not None:
+            yield from self._read(self.file)
+        else:
+            with self.path.open("rb") as file:
+                yield from self._read(file)
+
+    def _read(self, file: BinaryIO) -> Iterator[bytes]:
+        file.seek(0)
         left = self.size
         while left:
-            block = self.file.read(min(CHUNK_BYTES, left))
+            block = file.read(min(CHUNK_BYTES, left))
             if not block:
                 raise OSError(f"{self.name.decode()} became shorter while it was being sent")
             left -= len(block)
@@ -93,14 +101,17 @@ def _directory(entries: list[_Entry], start: int) -> bytes:
 class ZipStream:
     """Iterate over it (once) for the ZIP's bytes, `size` of them in all.
     `files`: the name in the ZIP and the file. They are opened now, so a file
-    that is replaced while the ZIP is being sent is still sent as it was."""
+    that is replaced while the ZIP is being sent is still sent as it was.
+    `hold_open` False: for thousands of files (a program may only have so many
+    open) that are not replaced."""
 
-    def __init__(self, files: list[tuple[str, Path]]):
+    def __init__(self, files: list[tuple[str, Path]], hold_open: bool = True):
         self._entries: list[_Entry] = []
         position = 0
         for name, path in files:
-            file = path.open("rb")
-            entry = _Entry(name.encode(), file, file.seek(0, 2), _dos_stamp(path.stat().st_mtime), position)
+            file = path.open("rb") if hold_open else None
+            size = file.seek(0, 2) if file else path.stat().st_size
+            entry = _Entry(name.encode(), path, file, size, _dos_stamp(path.stat().st_mtime), position)
             self._entries.append(entry)
             position += len(_header(entry)) + entry.size
         self._directory_start = position
@@ -116,4 +127,5 @@ class ZipStream:
             yield _directory(self._entries, self._directory_start)
         finally:
             for e in self._entries:
-                e.file.close()
+                if e.file is not None:
+                    e.file.close()

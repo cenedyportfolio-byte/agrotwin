@@ -24,6 +24,12 @@ import type {
   SurveyAsset,
   SurveyAvailability,
   SurveyImage,
+  TrainingEstimate,
+  TrainingFlight,
+  TrainingOptions,
+  TrainingOrthophoto,
+  TrainingSource,
+  TrainingWhere,
   User,
   UserRole,
 } from "@/lib/types";
@@ -90,6 +96,45 @@ function postJson<T>(path: string, body: unknown): Promise<T> {
 /** Files per request when uploading a flight: keeps each request well under
  * proxy/body limits and lets progress advance batch by batch. */
 export const UPLOAD_BATCH_SIZE = 20;
+
+/** An orthophoto goes to the server in pieces of this size: whole ones are
+ * often larger than the proxy lets through. */
+const PIECE_BYTES = 32 * 1024 * 1024;
+
+/** Adds an orthophoto from this computer to Training OP. A piece that does not
+ * arrive is sent again; the server says how much it has. */
+async function addOrthophoto(file: File, onProgress: (share: number) => void, signal: AbortSignal): Promise<TrainingOrthophoto> {
+  const { upload_id } = await postJson<{ upload_id: string }>("/api/training/uploads", {
+    filename: file.name,
+    size_bytes: file.size,
+  });
+  const url = `/api/training/uploads/${upload_id}`;
+  try {
+    let at = 0;
+    let failures = 0;
+    while (at < file.size) {
+      const form = new FormData();
+      form.append("file", file.slice(at, at + PIECE_BYTES));
+      try {
+        at = (await request<{ received: number }>(`${url}?offset=${at}`, { method: "POST", body: form, signal })).received;
+        failures = 0;
+        onProgress(at / file.size);
+      } catch (err) {
+        // the server said no, or it was cancelled: no use in trying again
+        if (signal.aborted || (err instanceof ApiError && err.status < 500) || ++failures >= 5) throw err;
+        await new Promise((resolve) => setTimeout(resolve, 1000 * failures));
+      }
+    }
+    return await request<TrainingOrthophoto>(`${url}/finish`, { method: "POST", signal });
+  } catch (err) {
+    request(url, { method: "DELETE" }).catch(() => {}); // what arrived is of no use
+    throw err;
+  }
+}
+
+function trainingUrl(where: TrainingWhere, id: string): string {
+  return `/api/training/${where}/${encodeURIComponent(id)}`;
+}
 
 /** A job is still being worked on by the backend (poll it). */
 export function isJobActive(job: ProcessingJob | null | undefined): boolean {
@@ -257,5 +302,27 @@ export const api = {
     `/api/surveys/${surveyId}/cropped/${encodeURIComponent(map.filename)}/preview?v=${encodeURIComponent(map.made_at)}`,
   /** All the copies in one ZIP. */
   croppedZipUrl: (surveyId: string) => `/api/surveys/${surveyId}/cropped.zip`,
+  // --- Training OP (admins): orthophotos cut into images for labelling and training ---
+  listTrainingFlights: () => request<TrainingFlight[]>("/api/training/flights"),
+  listTrainingOrthophotos: () => request<TrainingOrthophoto[]>("/api/training/orthophotos"),
+  addTrainingOrthophoto: addOrthophoto,
+  /** Deletes the server's copy and the images cut from it; `files_left`: other files kept in its folder. */
+  deleteTrainingOrthophoto: (id: string) =>
+    request<{ files_left: number }>(trainingUrl("orthophotos", id), { method: "DELETE" }),
+  getTrainingSource: (where: TrainingWhere, id: string) => request<TrainingSource>(trainingUrl(where, id)),
+  getTrainingJob: (where: TrainingWhere, id: string) => request<ProcessingJob | null>(`${trainingUrl(where, id)}/job`),
+  estimateTraining: (where: TrainingWhere, id: string, options: TrainingOptions) =>
+    postJson<TrainingEstimate>(`${trainingUrl(where, id)}/estimate`, options),
+  makeTrainingSet: (where: TrainingWhere, id: string, options: TrainingOptions) =>
+    postJson<ProcessingJob>(`${trainingUrl(where, id)}/sets`, options),
+  deleteTrainingSet: (where: TrainingWhere, id: string, name: string) =>
+    request<{ files_left: number }>(`${trainingUrl(where, id)}/sets/${encodeURIComponent(name)}`, { method: "DELETE" }),
+  trainingZipUrl: (where: TrainingWhere, id: string, name: string) =>
+    `${trainingUrl(where, id)}/sets/${encodeURIComponent(name)}/download`,
+  /** `version`: a set deleted and made again keeps its files' names. */
+  trainingImageUrl: (where: TrainingWhere, id: string, name: string, file: string, version: string, small = false) =>
+    `${trainingUrl(where, id)}/sets/${encodeURIComponent(name)}/images/${encodeURIComponent(file)}?${
+      small ? "small=true&" : ""
+    }v=${encodeURIComponent(version)}`,
   assetPreviewUrl: (surveyId: string, assetId: string) => `/api/surveys/${surveyId}/assets/${assetId}/preview`,
 };

@@ -8,6 +8,7 @@ ProcessingJob stays the row a worker updates, and the status values stay what
 the frontend renders.
 """
 
+import dataclasses
 import json
 from datetime import datetime, timezone
 
@@ -31,6 +32,8 @@ ANALYSIS_STEPS = ["ai_analysis"]
 GCP_STEPS = ["gcp_align", "ai_analysis"]
 # the copies of the maps cut along the field outline, again (crop_service)
 CROP_STEPS = ["crop_maps"]
+# square pictures of a map, for training a model (training_service)
+TRAINING_STEPS = ["training_tiles"]
 # the detailed map, after the quick one (odm_service)
 DETAILED_STEPS = ["odm_prepare", "odm_reconstruction", "odm_import", "odm_bands", "detailed_analysis", "detailed_ready"]
 
@@ -43,6 +46,7 @@ STEP_LABELS = {
     "digital_twin_ready": "Ready",
     "gcp_align": "Lining the map up with your surveyed points",
     "crop_maps": "Cropping the maps to the field outline",
+    "training_tiles": "Cutting the map into training images",
     "odm_prepare": "Getting the photos ready",
     "odm_reconstruction": "3D reconstruction of the field (the long part)",
     "odm_import": "Drawing the detailed map",
@@ -462,3 +466,14 @@ def run_crop_job(db: Session, job: models.ProcessingJob) -> None:
     if not made:
         raise FlightProblem("There is nothing to crop: this flight has no map yet, or no outline around its photos.")
     _complete(db, job, "crop_maps")
+
+
+def run_training_job(db: Session, job: models.ProcessingJob, options) -> None:
+    """A set of training images from one of the flight's maps (training_service.Options)."""
+    from app.services import training_service
+
+    source = training_service.flight(db, job.survey)
+    line = source.outline() if options.area == "field" else None
+    db.commit()  # minutes of reading and writing files: no transaction stays open through it
+    training_service.run(dataclasses.replace(source, outline=lambda: line), options)
+    _complete(db, job, "training_tiles")

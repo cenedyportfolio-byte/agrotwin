@@ -327,6 +327,71 @@ export interface CroppedMap {
   made_at: string;
 }
 
+/** Training OP (admins): a flight's maps, or an orthophoto added from a disk. */
+export type TrainingWhere = "flights" | "orthophotos";
+
+/** How an orthophoto is cut into images (backend training_service.Options). */
+export interface TrainingOptions {
+  kind: "detailed" | "quick" | "imported" | "added";
+  layer: string;
+  area: "field" | "full";
+  tile_px: number;
+  overlap_percent: number;
+  format: "jpg" | "png" | "tif";
+  quality: number;
+  edges: "shift" | "mirror";
+  max_empty_percent: number;
+}
+
+export interface TrainingFlight {
+  id: string;
+  name: string;
+  field_name: string | null;
+  survey_date: string | null;
+}
+
+export interface TrainingOrthophoto {
+  id: string;
+  size_bytes: number;
+  added_at: string;
+}
+
+export interface TrainingMap {
+  kind: TrainingOptions["kind"];
+  layer: string;
+  width: number;
+  height: number;
+  gsd_cm: number | null;
+  /** Colours: can be saved as JPG or PNG. */
+  picture: boolean;
+}
+
+export interface TrainingSet {
+  name: string;
+  folder: string;
+  made_at: string;
+  images: number;
+  left_out: number;
+  size_bytes: number;
+  gsd_cm: number | null;
+  options: TrainingOptions;
+  /** File names of a few of its images. */
+  samples: string[];
+}
+
+export interface TrainingSource {
+  maps: TrainingMap[];
+  sets: TrainingSet[];
+  has_outline: boolean;
+}
+
+export interface TrainingEstimate {
+  rows: number;
+  columns: number;
+  images: number;
+  left_out: number;
+}
+
 /** How much of the computer AgroTwin may use, in % (admins, Settings). */
 export interface ResourceLimits {
   ram_percent: number;

@@ -97,11 +97,11 @@ def cropped_files(survey: models.Survey) -> list[CroppedFile]:
     return found
 
 
-def _maps(db: Session, survey: models.Survey, kind: str) -> dict[str, Path]:
-    """Layer name -> GeoTIFF of the flight's full maps of this kind."""
+def full_maps(db: Session, survey: models.Survey, sources: tuple[str, ...]) -> dict[str, Path]:
+    """Layer name -> GeoTIFF of the flight's full maps with one of these SurveyAsset.source."""
     rows = (
         db.query(models.SurveyAsset)
-        .filter(models.SurveyAsset.survey_id == survey.id, models.SurveyAsset.source.in_(SOURCES[kind]),
+        .filter(models.SurveyAsset.survey_id == survey.id, models.SurveyAsset.source.in_(sources),
                 models.SurveyAsset.asset_type.in_(LAYERS))
         .order_by(models.SurveyAsset.created_at)
         .all()
@@ -115,7 +115,7 @@ def _maps(db: Session, survey: models.Survey, kind: str) -> dict[str, Path]:
 # ---------------------------------------------------------------------------
 
 
-def _pixel_outline(src, outline: dict):
+def pixel_outline(src, outline: dict):
     """The outline (GeoJSON, longitude/latitude) in the raster's pixel
     coordinates: also right for a map that was turned a little onto surveyed
     points (gcp_correction_service)."""
@@ -137,7 +137,7 @@ def crop_raster(source: Path, target: Path, outline: dict, rgb: bool = False) ->
     from rasterio.windows import Window
 
     with rasterio.open(source) as src:
-        line = _pixel_outline(src, outline)
+        line = pixel_outline(src, outline)
         x0, y0, x1, y1 = line.bounds
         c0, r0 = max(0, math.floor(x0)), max(0, math.floor(y0))
         c1, r1 = min(src.width, math.ceil(x1)), min(src.height, math.ceil(y1))
@@ -266,7 +266,7 @@ def crop_survey(db: Session, survey: models.Survey) -> list[CroppedFile]:
     if outline is None:
         log.info("crop: survey %s has no outline to cut along", survey.id)
         return []
-    maps = {kind: _maps(db, survey, kind) for kind in SOURCES}
+    maps = {kind: full_maps(db, survey, SOURCES[kind]) for kind in SOURCES}
     folders = {kind: folder(survey, kind) for kind in SOURCES}
     boundary = json.dumps({"type": "FeatureCollection", "features": [{
         "type": "Feature",

@@ -49,6 +49,8 @@ class Settings(BaseSettings):
     surveys_dir: Path = DATA_DIR / "surveys"
     # each flight's maps, in <date>_<user>_<number>_<flight name>/ (results_service)
     results_dir: Path = DATA_DIR / "results"
+    # orthophotos added from somebody's disk for Training OP, with the images cut from them (training_orthophotos)
+    training_dir: Path = DATA_DIR / "training"
     orthomosaics_dir: Path = DATA_DIR / "orthomosaics"
     multispectral_dir: Path = DATA_DIR / "multispectral"
     models_dir: Path = DATA_DIR / "models"
@@ -190,6 +192,7 @@ for d in (
     settings.uploads_dir,
     settings.surveys_dir,
     settings.results_dir,
+    settings.training_dir,
     settings.orthomosaics_dir,
     settings.multispectral_dir,
     settings.models_dir,

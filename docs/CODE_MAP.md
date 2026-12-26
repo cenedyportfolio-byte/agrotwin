@@ -41,6 +41,7 @@ It was checked against the code on branch `1.1.7g` (commit `0362cba`) on 2026-12
    - 3.24 Dashboard, Settings and the page frame
    - 3.25 How the mobile app is built
    - 3.26 RAM and GPU limits
+   - 3.27 Training OP: images for labelling
 4. Setup, start and deployment
 5. Running AgroTwin by hand, step by step
    - 5.1 What to install first
@@ -122,7 +123,7 @@ Who may do what (`backend/app/auth.py`):
 - There are three roles: admin, operator and farmer. "Staff" means admin or operator.
 - A farmer sees only the fields of their own farm. Staff see every field.
 - Every field, flight and analysis route checks this (`auth.path_access`). It also checks that a farmer has accepted the data agreement (`auth.require_consent`).
-- Some actions are for staff only: imports, map rebuilds, recomputing crop health and the processing queue. Only admins manage accounts.
+- Some actions are for staff only: imports, map rebuilds, recomputing crop health and the processing queue. Only admins manage accounts, set the RAM and GPU limits (3.26) and use Training OP (3.27).
 
 ## 2. Words used in the code
 
@@ -330,7 +331,7 @@ The job is `run_detailed_pipeline` in `backend/app/services/processing_service.p
 
 #### Cropped copies for datasets
 
-**What it does.** After each map, the app also saves copies cut along the field outline (the green line on the field map), for making datasets such as the weed-detection one. The full maps, the field map and the crop-health percentages don't change. Each flight is cut along its own outline: around its photo positions and its ground targets (RTK points too), or the flight plan's area when the field has one (3.5). On the flight page, staff see a small picture of each copy and download the files one by one, or all of them in one ZIP.
+**What it does.** After each map, the app also saves copies cut along the field outline (the green line on the field map), for making datasets such as the weed-detection one. The full maps, the field map and the crop-health percentages don't change. Each flight is cut along its own outline: around its photo positions and its ground targets (RTK points too), or the flight plan's area when the field has one (3.5). On the flight page, staff see a small picture of each copy and download the files one by one, or all of them in one ZIP. To cut a map into small images for labelling, see 3.27.
 
 | Part | Code |
 |---|---|
@@ -621,6 +622,27 @@ Where the memory is read: on Windows with `GlobalMemoryStatusEx`; on Linux from 
 | The GPU share | `backend/app/services/gpu.py`: `cuda_torch`, `headroom_bytes`, `gpu_can_hold`. Trained AI models: `detectors/ultralytics_runner.py` calls `cuda_torch` first. |
 | The detailed map | `backend/app/services/odm_service.py`: `ram_for_map`, `docker_command(..., memory=)`, and the out-of-memory messages in `run` (exit 137, `_OUT_OF_RAM`, `_OUT_OF_GPU_MEMORY`) |
 | Tests | `backend/tests/test_limits.py`, `test_odm_service.py` (`test_memory_limit`) |
+
+### 3.27 Training OP: images for labelling
+
+**What it does.** An admin cuts an orthophoto into square images, to label them (weeds, for example) and to train a model with. The orthophoto is one of a flight's maps, or a TIFF added from the admin's own disk. It is only read: the full maps, the cropped copies (3.10) and the field map don't change.
+
+- **Choices:** the map and its layer; the part inside the field outline (the same line as the cropped copies) or the whole map; the image size (1024 pixels to start with, the size AgroTwin's own detector looks at a map in); the overlap; JPG, PNG or TIFF; how empty an image may be. The page says about how many images that makes before anything is cut.
+- **Edges:** the images cover all of the map. Where the last one of a row or column would stick out, it is moved back inside, or filled up with a mirror image of its own pixels.
+- **Empty images** are left out. Empty is what the map's transparency, mask or "no data" value says, and what lies outside the outline, so dark soil and shadows are not empty. Only a file with none of these is judged by colour: plain black or plain white.
+- **Where an image lies:** `tiles.csv` has each image's place in the map, in pixels and in coordinates. `dataset.json` has the settings. TIFF images also carry their own position and keep all the map's bands. Layers that hold measurements (bands, NDVI, heights) can only be cut to TIFF.
+- **Nothing is written over:** the same settings again make another set (`..._2`). Deleting a set deletes the images it was made with; labels saved in its folder stay. Deleting the flight deletes everything in its folder.
+
+| Part | Code |
+|---|---|
+| Page (admins) | `frontend/app/training/page.tsx`, and in `frontend/components/training/`: `TrainingImages.tsx` (the form and the job), `AddedOrthophotos.tsx` (files from a disk), `TrainingSets.tsx` (the images made) |
+| Cutting | `backend/app/services/training_service.py`: `flight`, `check`, `estimate`, `make`, `_grid`, `_seen` |
+| Orthophotos from a disk | `backend/app/services/training_orthophotos.py`: `begin`, `add_piece`, `finish`, `cancel`, `start`. The page sends the file in pieces of 32 MB (`api.addTrainingOrthophoto`), so it can be of any size, and carries on where it stopped when the connection breaks. |
+| Jobs | For a flight: a job in the quick line (`processing_service.run_training_job`, step `training_tiles`), so a map is never cut while it is being made again. Files from a disk are cut one at a time on a thread of their own; those jobs are kept in memory, not in the database. |
+| The ZIP | `training_service.archive_files` and `zip_stream.py` (`hold_open=False`: a set can have thousands of files) |
+| API routes (admins) | `backend/app/routers/training.py`, listed in 6.1 |
+| Saved in | `Training/` in the flight's maps folder, or `data/training/<name>/` for a file from a disk (6.6). One set: `RGB_Detailed_1024px/images/<flight>_RGB_Detailed_1024px_r003_c005.jpg`, `tiles.csv`, `dataset.json`. |
+| Tests | `backend/tests/test_training_service.py` |
 
 ---
 
@@ -973,9 +995,9 @@ Started by hand, each server prints its log in its own terminal. `run.ps1` write
 
 ### 6.1 Every API route
 
-There are 70 routes. They are all under `/api`.
+There are 84 routes. They are all under `/api`.
 
-Access rules: the `fields`, `surveys` and `analysis` routes need a signed-in user who may see that field and, for farmers, an accepted data agreement. The `queue` routes are for staff, the `limits` routes for admins. The `users` and `auth` routes check access route by route.
+Access rules: the `fields`, `surveys` and `analysis` routes need a signed-in user who may see that field and, for farmers, an accepted data agreement. The `queue` routes are for staff, the `limits` and `training` routes for admins. The `users` and `auth` routes check access route by route.
 
 **`backend/app/routers/auth.py`**
 
@@ -1081,6 +1103,25 @@ Access rules: the `fields`, `surveys` and `analysis` routes need a signed-in use
 | `GET /api/limits` | `get_limits` | 3.26 |
 | `PUT /api/limits` | `set_limits` | 3.26 |
 
+**`backend/app/routers/training.py`** (admins only). `{where}` is `flights` or `orthophotos` (files from a disk).
+
+| Route | Function | Feature |
+|---|---|---|
+| `GET /api/training/flights` | `list_flights` | 3.27 |
+| `GET /api/training/orthophotos` | `list_orthophotos` | 3.27 |
+| `POST /api/training/uploads` | `begin_upload` | 3.27 |
+| `POST /api/training/uploads/{upload_id}?offset=` | `add_piece` | 3.27 |
+| `POST /api/training/uploads/{upload_id}/finish` | `finish_upload` | 3.27 |
+| `DELETE /api/training/uploads/{upload_id}` | `cancel_upload` | 3.27 |
+| `DELETE /api/training/orthophotos/{source_id}` | `delete_orthophoto` | 3.27 |
+| `GET /api/training/{where}/{source_id}` | `get_source` | 3.27 |
+| `GET /api/training/{where}/{source_id}/job` | `get_job` | 3.27 |
+| `POST /api/training/{where}/{source_id}/estimate` | `estimate_images` | 3.27 |
+| `POST /api/training/{where}/{source_id}/sets` | `make_set` | 3.27 |
+| `GET /api/training/{where}/{source_id}/sets/{name}/download` | `download_set` | 3.27 |
+| `GET /api/training/{where}/{source_id}/sets/{name}/images/{file}` | `get_image` | 3.27 |
+| `DELETE /api/training/{where}/{source_id}/sets/{name}` | `delete_set` | 3.27 |
+
 **`backend/app/routers/health.py`**
 
 | Route | Function | Feature |
@@ -1144,10 +1185,12 @@ Services in `backend/app/services/`:
 | `storage_service.py` | Files on disk: safe writes, paths, thumbnails. | 3.6, 3.23 |
 | `survey_service.py` | Photos into flights, the outline from the photos, deleting a flight's files. | 3.5, 3.6 |
 | `tile_service.py` | Map tiles. | 3.14 |
+| `training_orthophotos.py` | Training OP: orthophotos added from a disk, and the jobs that cut them. | 3.27 |
+| `training_service.py` | Training OP: cuts an orthophoto into square images for labelling. | 3.27 |
 | `vision_service.py` | Greenness of RGB photos. | 3.12 |
 | `weather_service.py` | Flight weather and spray weather. | 3.20 |
 | `weed_service.py` | Crop rows, canopy and weed candidates. | 3.13 |
-| `zip_stream.py` | One ZIP of several files, made while it is sent. | 3.10 |
+| `zip_stream.py` | One ZIP of several files, made while it is sent. | 3.10, 3.27 |
 
 ### 6.3 Backend scripts
 
@@ -1227,11 +1270,13 @@ data/
   results/<date>_<user>_<number>_<flight name>/
                                    a flight's maps: *_quick.tif, *_odm.tif, band maps, odm_report.pdf
     Cropped_Detailed/, Cropped_Quick/   copies cut along the field outline (3.10)
+    Training/<set>/                square images for labelling, tiles.csv, dataset.json (3.27)
   surveys/<survey id>/
     rgb/                           uploaded photos
     outputs/                       maps of flights made before results/ existed
     odm/                           the OpenDroneMap project of the detailed map
     imports/<asset id>/            imported files
+  training/<name>/                 an orthophoto added from a disk, and the images cut from it (3.27)
   field-files/
     tiles/<survey id>/<layer>/     map tiles
     models/<survey id>/            3D model and point cloud
@@ -1274,6 +1319,7 @@ Photos from DJI mission folders on a drive are registered where they are, not co
 | `test_results_folder.py` | The results folders' names and numbers; the detailed map's PDF report | 3.9, 6.6 |
 | `test_storage_paths.py` | Stored paths after the project moves | 4.4 |
 | `test_tile_splats_spz.py` | The splat file writer | 3.17 |
+| `test_training_service.py` | Training OP: every part of the map gets into an image, positions, edges, the outline, empty images, layers, labels kept, the ZIP, orthophotos from a disk, who may use it | 3.27 |
 | `test_weed_service.py` | Rows, canopy and weed candidates | 3.13 |
 
 **Mobile app.** Jest tests in `mobile/tests/`. Run `npm test` in `mobile/`.
@@ -1300,6 +1346,7 @@ Photos from DJI mission folders on a drive are registered where they are, not co
 | `/flight-guide` | `frontend/app/flight-guide/page.tsx` | How to fly | Signed in |
 | `/settings` | `frontend/app/settings/page.tsx` | Account and installation settings; the RAM and GPU limits (admins) | Signed in |
 | `/queue` | `frontend/app/queue/page.tsx` | The processing queue | Staff |
+| `/training` | `frontend/app/training/page.tsx` | Training OP: orthophotos cut into images for labelling | Admins |
 | `/users` | `frontend/app/users/page.tsx` | Accounts | Admins |
 
 File routes (not pages): `/tiles/...`, `/models/...` and `/splats/...` (`frontend/app/tiles/[...path]/route.ts` and the two like it), and `/auth/handoff` (`frontend/app/auth/handoff/route.ts`).

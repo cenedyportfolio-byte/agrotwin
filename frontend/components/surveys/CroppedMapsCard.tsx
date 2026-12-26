@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
 import { Crop, Download, FileArchive, Loader2 } from "lucide-react";
 import { api } from "@/lib/api";
+import { fileSize } from "@/lib/bytes";
 import { serverTime } from "@/lib/serverTime";
 import type { CroppedMap } from "@/lib/types";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -13,10 +14,6 @@ const KINDS: { kind: CroppedMap["kind"]; title: string }[] = [
   { kind: "detailed", title: "Detailed map" },
   { kind: "quick", title: "Quick map" },
 ];
-
-function size(bytes: number): string {
-  return bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`;
-}
 
 /** Staff: the copies of the flight's maps cut along the field outline, for making
  * datasets. The field map keeps showing the full maps. */
@@ -48,7 +45,7 @@ export function CroppedMapsCard({ surveyId, busy }: { surveyId: string; busy: bo
               className={cn(buttonVariants({ variant: "outline", size: "sm" }))}
               title="One ZIP file with all the cropped maps below"
             >
-              <FileArchive /> Download all ({size(files.reduce((sum, f) => sum + f.size_bytes, 0))})
+              <FileArchive /> Download all ({fileSize(files.reduce((sum, f) => sum + f.size_bytes, 0))})
             </a>
           )}
           <Button
@@ -129,7 +126,7 @@ function MapTile({ surveyId, map }: { surveyId: string; map: CroppedMap }) {
       >
         <Download size={12} className="shrink-0 text-muted-foreground" />
         <span className="truncate">{name}</span>
-        <span className="ml-auto shrink-0 text-muted-foreground tabular-nums">{size(map.size_bytes)}</span>
+        <span className="ml-auto shrink-0 text-muted-foreground tabular-nums">{fileSize(map.size_bytes)}</span>
       </a>
     </div>
   );
