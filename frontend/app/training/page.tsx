@@ -30,8 +30,8 @@ export default function TrainingPage() {
             <Grid3x3 size={22} className="text-brand" /> Training OP
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Cut an orthophoto into square images, ready to label and to train a model with. The orthophoto itself is
-            never changed.
+            Cut an orthophoto into square images, ready to label and to train a model with. Its bands and vegetation
+            indices are cut on the same squares, so a label fits them all. The orthophoto itself is never changed.
           </p>
         </div>
         {isAdmin ? (

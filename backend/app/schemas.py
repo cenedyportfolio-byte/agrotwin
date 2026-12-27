@@ -260,10 +260,11 @@ class TrainingOptions(BaseModel):
 
     kind: Literal["detailed", "quick", "imported", "added"] = "detailed"
     layer: str = "RGB"
+    also: tuple[str, ...] = Field((), max_length=30)  # layers cut with it, on the same squares
     area: Literal["field", "full"] = "field"
     tile_px: int = Field(1024, ge=256, le=4096)
     overlap_percent: int = Field(0, ge=0, le=50)
-    format: Literal["both", "jpg", "png", "tif"] = "both"  # both: a set of JPG and one of TIFF
+    format: Literal["both", "jpg", "png", "tif"] = "both"  # both: a set of JPG and one of TIFF, for each layer
     quality: int = Field(95, ge=50, le=100)
     edges: Literal["shift", "mirror"] = "shift"
     max_empty_percent: int = Field(70, ge=0, le=100)
@@ -280,13 +281,18 @@ class TrainingOrthophotoOut(BaseModel):
     """An orthophoto added from somebody's disk (training_orthophotos)."""
 
     id: str  # its folder's name in data/training/
-    size_bytes: int
+    size_bytes: int  # with the maps added to it
     added_at: datetime
+    layers: list[str]  # those maps: NIR, NDVI, ...
+    is_rgb: bool  # maps of the same field can be added to it
 
 
 class TrainingUploadIn(BaseModel):
     filename: str
     size_bytes: int = Field(gt=0)
+    # a band or an index of an orthophoto that is there already: its id, and what the map is (NIR, NDVI, ...)
+    belongs_to: str | None = None
+    layer: str | None = None
 
 
 class TrainingUploadOut(BaseModel):
@@ -300,17 +306,23 @@ class TrainingMapOut(BaseModel):
     width: int
     height: int
     gsd_cm: float | None = None
-    picture: bool  # can be saved as JPG or PNG
+    picture: bool  # colours, not measurements: a JPG or PNG shows them as they are
+    grid: str  # the layer whose pixels it is cut in: maps with the same one show the same squares
 
 
 class TrainingSetOut(BaseModel):
     name: str
     folder: str
+    group: str  # sets with the same one hold the same images of different maps or file types
     made_at: datetime
     images: int
     left_out: int
+    rows: int | None = None  # of the grid; None in sets from before this was kept
+    columns: int | None = None
     size_bytes: int
-    gsd_cm: float | None = None
+    gsd_cm: float | None = None  # of the images
+    map_gsd_cm: float | None = None  # of the map: larger when it was enlarged to the RGB map's pixels
+    shift_px: float | None = None  # how far its plants are off their place in the RGB images; None: not measured
     options: TrainingOptions
     samples: list[str]  # GET .../sets/{name}/images/{sample}
 
@@ -327,6 +339,8 @@ class TrainingEstimateOut(BaseModel):
     images: int
     left_out: int
     folders: list[str]  # the names of the sets this would make
+    joins: str | None = None  # a set that is there already: the new ones get its images
+    already: list[str]  # sets that hold these images of one of the maps
 
 
 class TrainingDeletedOut(BaseModel):

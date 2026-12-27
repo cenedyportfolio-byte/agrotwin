@@ -245,9 +245,16 @@ last admin. Switching an account off instead keeps everything.
    (JPG, PNG or TIFF) for labelling and for training a model, such as a weed
    detector. The orthophoto is a flight's map or a TIFF from your own disk, and
    is never changed. Choose the size, the overlap, and the field line or the
-   whole map; empty images are left out. One run makes two folders with the same
-   pieces, `<orthophoto>_RGB` (JPG) and `<orthophoto>_TIF`; each downloads as a
-   ZIP, with a table of where every image lies on the map.
+   whole map; empty images are left out.
+   The bands (Green, Red, Red Edge, NIR) and the vegetation indices are cut on
+   the same squares as the RGB map. Their maps have larger pixels, so they are
+   first enlarged to the RGB map's pixels; an index made from the RGB map alone
+   has those already. All maps then give the same number of images, with the
+   same names, the same size and the same ground: a label drawn on an RGB image
+   fits the same image of every other map. A table on the page checks this.
+   Each map gets two folders: `<orthophoto>_RGB` (JPG) and `<orthophoto>_TIF`,
+   `<orthophoto>_NIR` and `<orthophoto>_NIR_TIF`, and so on. They download as
+   one ZIP or one by one, with a table of where every image lies on the map.
 
 ## Mobile application
 

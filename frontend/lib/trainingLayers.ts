@@ -1,0 +1,42 @@
+/** The maps of Training OP by layer (backend crop_service.LAYERS, training_orthophotos):
+ * how people read their names, and which one a file from the disk seems to be. */
+
+const NAMES: Record<string, string> = {
+  "": "RGB", // an orthophoto from the disk
+  GREEN: "Green",
+  RED: "Red",
+  RED_EDGE: "Red edge",
+  FALSE_COLOR: "False color",
+};
+
+export function layerName(layer: string): string {
+  return NAMES[layer] ?? layer.replaceAll("_", " ");
+}
+
+/** "RGB, Green and NIR" */
+export function layerNames(layers: string[]): string {
+  return new Intl.ListFormat("en-GB").format(layers.map(layerName)); // no comma before "and"
+}
+
+/** The bands and indices of a flight's own maps: the same names for files from a disk. */
+export const BANDS_AND_INDICES = ["GREEN", "RED", "RED_EDGE", "NIR", "NDVI", "NDRE", "GNDVI"];
+const OTHER_INDICES = ["SAVI", "OSAVI", "MSAVI", "EVI", "LCI", "NDWI", "EXG", "VARI", "GLI", "TGI", "NGRDI", "RGBVI"];
+
+/** What a file seems to hold, by its name: "RGB", a band or an index; "SKIP" for a height
+ * map or false color, which show no more than the others; null: the name doesn't say. */
+export function guessLayer(filename: string): string | null {
+  const name = filename.replace(/\.tiff?$/i, "");
+  const split = (text: string) => text.toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean);
+  const words = [...split(name), ...split(name.replace(/([a-z])([A-Z])/g, "$1 $2"))]; // ExG is one word, mapRedEdge three
+  const has = (...any: string[]) => any.some((word) => words.includes(word));
+  const last = words.at(-1); // a letter alone means a band only there, as in DJI's ..._MS_G.TIF
+  const index = words.find((word) => /^(NDVI|NDRE|GNDVI)$/.test(word) || OTHER_INDICES.includes(word));
+  if (index) return index;
+  if (has("RGB")) return "RGB";
+  if (has("DSM", "DTM", "DEM", "CHM", "CIR", "FALSE", "FALSECOLOR")) return "SKIP";
+  if (has("REDEDGE", "EDGE") || last === "RE") return "RED_EDGE";
+  if (has("NIR", "INFRARED")) return "NIR";
+  if (has("GREEN") || last === "G") return "GREEN";
+  if (has("RED") || last === "R") return "RED";
+  return has("ORTHOMOSAIC", "ORTHOPHOTO") ? "RGB" : null;
+}

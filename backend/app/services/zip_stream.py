@@ -7,7 +7,8 @@ of the files' headers, and the size of the whole is not known.)
 
 The files are stored, not compressed: map GeoTIFFs are compressed already.
 Each one is read twice, first for the checksum its header needs. Sizes and
-positions from 4 GB on go into ZIP64 fields, which every current unzip reads.
+positions from 4 GB on, and more than 65,534 files, go into ZIP64 fields, which
+every current unzip reads.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from typing import BinaryIO
 CHUNK_BYTES = 1 << 20
 LIMIT = 0xFFFFFFFF  # a size or position from here on needs a ZIP64 field
 IN_ZIP64_FIELD = 0xFFFFFFFF  # what the 32-bit field holds then
+MANY = 0xFFFF  # as many files need one too
 UTF8_NAMES = 1 << 11
 PLAIN, ZIP64 = 20, 45  # the ZIP version needed to read an entry
 UNIX = 3 << 8  # "made on": Linux's unzip garbles the UTF-8 names of a ZIP made on MS-DOS (0)
@@ -91,10 +93,10 @@ def _directory(entries: list[_Entry], start: int) -> bytes:
                                 FILE_MODE, _short(e.position)) + e.name + extra)
     listing, count = b"".join(rows), len(entries)
     end = b""
-    if start >= LIMIT:
+    if start >= LIMIT or count >= MANY:
         end = struct.pack("<4sQ2H2L4Q", b"PK\6\6", 44, UNIX | ZIP64, ZIP64, 0, 0, count, count, len(listing), start)
         end += struct.pack("<4sLQL", b"PK\6\7", 0, start + len(listing), 1)
-    end += struct.pack("<4s4H2LH", b"PK\5\6", 0, 0, count, count, len(listing), _short(start), 0)
+    end += struct.pack("<4s4H2LH", b"PK\5\6", 0, 0, min(count, MANY), min(count, MANY), len(listing), _short(start), 0)
     return listing + end
 
 

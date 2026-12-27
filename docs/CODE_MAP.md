@@ -625,25 +625,29 @@ Where the memory is read: on Windows with `GlobalMemoryStatusEx`; on Linux from 
 
 ### 3.27 Training OP: images for labelling
 
-**What it does.** An admin cuts an orthophoto into square images, to label them (weeds, for example) and to train a model with. The orthophoto is one of a flight's maps, or a TIFF added from the admin's own disk. It is only read: the full maps, the cropped copies (3.10) and the field map don't change.
+**What it does.** An admin cuts an orthophoto into square images, to label them (weeds, for example) and to train a model with. The orthophoto is one of a flight's maps, or a TIFF added from the admin's own disk. Its bands and vegetation indices are cut with it, on the same squares. The maps are only read: the full maps, the cropped copies (3.10) and the field map don't change.
 
-- **Choices:** the map and its layer; the part inside the field outline (the same line as the cropped copies) or the whole map; the image size (1024 pixels to start with, the size AgroTwin's own detector looks at a map in); the overlap; the file type; how empty an image may be. The page says about how many images that makes, and in which folders, before anything is cut.
-- **Folders:** one for each file type, named after the orthophoto: `<orthophoto>_RGB` (JPG, for labelling) and `<orthophoto>_TIF` (TIFF). Both are made in one run unless only one type is chosen (`_PNG` for PNG). Other maps than the detailed RGB one are named too: `<orthophoto>_Quick_RGB`, `<orthophoto>_NDVI_TIF`. Inside, `images/` holds the images, so that labelling tools and YOLO find their `labels/` folder beside it.
+- **The same squares in every map:** the RGB map gives the pixels. The band cameras have a quarter of the RGB camera's pixels, so the maps of the bands (Green, Red, Red Edge, NIR) and the indices calculated from them (NDVI, NDRE, GNDVI) are coarser: 1.5 cm per pixel and not 1.0 cm, for example. They are enlarged to the RGB map's pixels while they are read (`band_tiles.on_grid`, cubic), then cut. An index made from the RGB map alone has those pixels already and is read as it is. An image then has the same name and size and shows the same ground in every folder, so a label drawn on one fits them all. The method is that of `band_tiles.py`, the script of the project's professor.
+- **One decision for all maps:** a square that is too empty in one map is left out of all. A map cut later with the same settings gets exactly the images that are there, so labels made earlier fit it too (`_names`, `_squares`). False color and the height maps are cut in their own pixels and don't match the others (`ALONE`).
+- **The check:** the page shows for every map the number of images (counted in the folder), the grid, the image size, the ground an image shows, and how far the plants lie from their place in the RGB images. That distance is measured on up to 200 squares by comparing the outlines of the plants (`_shifts`, `band_tiles.shift_px`); above 1 pixel the page warns. Below the table the same square is shown in every map.
+- **Choices:** the maps; the part inside the field outline (the same line as the cropped copies) or the whole map; the image size (1024 pixels to start with, the size AgroTwin's own detector looks at a map in); the overlap; the file type; how empty an image may be. The page says about how many images that makes, and in which folders, before anything is cut.
+- **Folders:** one for each map and file type, named after the orthophoto: `<orthophoto>_RGB` (JPG, for labelling) and `<orthophoto>_TIF` (TIFF) for the RGB map, `<orthophoto>_NIR` and `<orthophoto>_NIR_TIF` for a band or an index. Both types are made in one run unless only one is chosen (`_PNG` for PNG). Images of the quick map have that in their names: `<orthophoto>_Quick_RGB`. Inside, `images/` holds the images, so that labelling tools and YOLO find their `labels/` folder beside it.
 - **Edges:** the images cover all of the map. Where the last one of a row or column would stick out, it is moved back inside, or filled up with a mirror image of its own pixels.
 - **Empty images** are left out. Empty is what the map's transparency, mask or "no data" value says, and what lies outside the outline, so dark soil and shadows are not empty. Only a file with none of these is judged by colour: plain black or plain white.
-- **Where an image lies:** `tiles.csv` has each image's place in the map, in pixels and in coordinates. `dataset.json` has the settings. TIFF images also carry their own position and keep all the map's bands. Layers that hold measurements (bands, NDVI, heights) can only be cut to TIFF.
-- **Nothing is written over:** cutting again makes `..._RGB_2` and `..._TIF_2`. Folders with the same number hold the same pieces under the same names, also when they were made at different times (`_fingerprint`, `_names`), so a label made on a JPG fits the TIFF. Deleting a set deletes the images it was made with; labels saved in its folder stay. Deleting the flight deletes everything in its folder.
+- **Where an image lies:** `tiles.csv` has each image's place in the map, in pixels and in coordinates. `dataset.json` has the settings. TIFF images also carry their own position and keep all the map's values, with the scale factor of a band: an NDVI calculated without it is wrong. As JPG or PNG, bands, indices and heights are grey pictures, stretched once for the whole map; `black_white` in `dataset.json` says which values are black and white.
+- **Nothing is written over:** cutting again makes `..._RGB_2` and `..._TIF_2`. Folders with the same number hold the same pieces under the same names, also when they were made at different times (`_fingerprint`, `_names`), so a label made on a JPG fits the TIFF and the other maps. When some of the maps were cut with these settings before, the page says so and offers to leave them out: the others then get their names. Deleting a set deletes the images it was made with; labels saved in its folder stay. Deleting the flight deletes everything in its folder.
 
 | Part | Code |
 |---|---|
-| Page (admins) | `frontend/app/training/page.tsx`, and in `frontend/components/training/`: `TrainingImages.tsx` (the form and the job), `AddedOrthophotos.tsx` (files from a disk), `TrainingSets.tsx` (the images made) |
+| Page (admins) | `frontend/app/training/page.tsx`, and in `frontend/components/training/`: `TrainingImages.tsx` (the form and the job), `AddedOrthophotos.tsx` (files from a disk), `FilePlan.tsx` (what each of those files is), `TrainingSets.tsx` (the images made, the check). The maps' names: `frontend/lib/trainingLayers.ts`. |
 | Cutting | `backend/app/services/training_service.py`: `flight`, `check`, `estimate`, `make`, `_names`, `_grid`, `_seen` |
-| Orthophotos from a disk | `backend/app/services/training_orthophotos.py`: `begin`, `add_piece`, `finish`, `cancel`, `start`. The page sends the file in pieces of 32 MB (`api.addTrainingOrthophoto`), so it can be of any size, and carries on where it stopped when the connection breaks. |
+| Bands and indices on the RGB map's pixels | `backend/app/services/band_tiles.py`: `on_grid`, `same_pixels`, `shift_px`; `training_service._grid_layer`, `_opened` |
+| Orthophotos from a disk | `backend/app/services/training_orthophotos.py`: `begin`, `add_piece`, `finish`, `cancel`, `delete_layer`, `start`. The RGB orthophoto and the maps of the same field are chosen together, or the maps are added later; the page guesses from its name what a file is (`guessLayer`). A map of another place, or without coordinates, is refused. The page sends a file in pieces of 32 MB (`api.addTrainingOrthophoto`), so it can be of any size, and carries on where it stopped when the connection breaks. |
 | Jobs | For a flight: a job in the quick line (`processing_service.run_training_job`, step `training_tiles`), so a map is never cut while it is being made again. Files from a disk are cut one at a time on a thread of their own; those jobs are kept in memory, not in the database. |
-| The ZIP | `training_service.archive_files` and `zip_stream.py` (`hold_open=False`: a set can have thousands of files) |
+| The ZIP | `training_service.archive_files` and `zip_stream.py` (`hold_open=False`: a set can have thousands of files). `together` puts all folders with the same images into one. |
 | API routes (admins) | `backend/app/routers/training.py`, listed in 6.1 |
 | Saved in | `Training/` in the flight's maps folder, or `data/training/<name>/` for a file from a disk (6.6). One set: `<orthophoto>_RGB/images/<orthophoto>_r003_c005.jpg`, `tiles.csv`, `dataset.json`. |
-| Tests | `backend/tests/test_training_service.py` |
+| Tests | `backend/tests/test_training_service.py`, `test_training_bands.py` |
 
 ---
 
@@ -1115,11 +1119,12 @@ Access rules: the `fields`, `surveys` and `analysis` routes need a signed-in use
 | `POST /api/training/uploads/{upload_id}/finish` | `finish_upload` | 3.27 |
 | `DELETE /api/training/uploads/{upload_id}` | `cancel_upload` | 3.27 |
 | `DELETE /api/training/orthophotos/{source_id}` | `delete_orthophoto` | 3.27 |
+| `DELETE /api/training/orthophotos/{source_id}/layers/{layer}` | `delete_layer` | 3.27 |
 | `GET /api/training/{where}/{source_id}` | `get_source` | 3.27 |
 | `GET /api/training/{where}/{source_id}/job` | `get_job` | 3.27 |
 | `POST /api/training/{where}/{source_id}/estimate` | `estimate_images` | 3.27 |
 | `POST /api/training/{where}/{source_id}/sets` | `make_set` | 3.27 |
-| `GET /api/training/{where}/{source_id}/sets/{name}/download` | `download_set` | 3.27 |
+| `GET /api/training/{where}/{source_id}/sets/{name}/download?together=` | `download_set` | 3.27 |
 | `GET /api/training/{where}/{source_id}/sets/{name}/images/{file}` | `get_image` | 3.27 |
 | `DELETE /api/training/{where}/{source_id}/sets/{name}` | `delete_set` | 3.27 |
 
@@ -1151,6 +1156,7 @@ Services in `backend/app/services/`:
 | `analysis_service.py` | Crop health: 5 m cells, tiers and spots. | 3.12 |
 | `asset_sources.py` | Which source wins when several make the same layer. | 3.14 |
 | `band_ortho_service.py` | Band and index maps on the detailed map's cameras, on the GPU. | 3.10 |
+| `band_tiles.py` | Training OP: the bands and indices enlarged to the RGB map's pixels, and how far off they lie. | 3.27 |
 | `boundary_file_service.py` | The field outline from a flight-plan file. | 3.5 |
 | `camera_model.py` | Camera lens model, rotations and surface model, on the GPU. | 3.10 |
 | `county_service.py` | The US county of a position. | 3.20 |
@@ -1271,14 +1277,15 @@ data/
   results/<date>_<user>_<number>_<flight name>/
                                    a flight's maps: *_quick.tif, *_odm.tif, band maps, odm_report.pdf
     Cropped_Detailed/, Cropped_Quick/   copies cut along the field outline (3.10)
-    Training/<orthophoto>_RGB/, Training/<orthophoto>_TIF/
+    Training/<orthophoto>_RGB/, <orthophoto>_TIF/, <orthophoto>_NIR/, <orthophoto>_NIR_TIF/, ...
                                    square images for labelling, tiles.csv, dataset.json (3.27)
   surveys/<survey id>/
     rgb/                           uploaded photos
     outputs/                       maps of flights made before results/ existed
     odm/                           the OpenDroneMap project of the detailed map
     imports/<asset id>/            imported files
-  training/<name>/                 an orthophoto added from a disk, and the images cut from it (3.27)
+  training/<name>/                 an orthophoto added from a disk (<name>.tif), its bands and indices
+                                   (<name>_NIR.tif, ...), and the images cut from them (3.27)
   field-files/
     tiles/<survey id>/<layer>/     map tiles
     models/<survey id>/            3D model and point cloud
@@ -1321,6 +1328,7 @@ Photos from DJI mission folders on a drive are registered where they are, not co
 | `test_results_folder.py` | The results folders' names and numbers; the detailed map's PDF report | 3.9, 6.6 |
 | `test_storage_paths.py` | Stored paths after the project moves | 4.4 |
 | `test_tile_splats_spz.py` | The splat file writer | 3.17 |
+| `test_training_bands.py` | Training OP: the bands and indices on the same squares as the RGB map, on a made-up field with plants at known places; enlarging, one decision for all maps, maps cut or added later, a map that lies off, grey pictures | 3.27 |
 | `test_training_service.py` | Training OP: every part of the map gets into an image, positions, edges, the outline, empty images, layers, the JPG and TIFF folders and their names, labels kept, the ZIP, orthophotos from a disk, who may use it | 3.27 |
 | `test_weed_service.py` | Rows, canopy and weed candidates | 3.13 |
 

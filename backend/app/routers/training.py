@@ -1,6 +1,7 @@
 """Training OP (admins): cuts an orthophoto into square pictures for labelling
-and for training a model (training_service). The orthophoto is a map of a
-flight, or a file added from somebody's disk (training_orthophotos)."""
+and for training a model (training_service), its bands and vegetation indices
+on the same squares. The orthophoto is a map of a flight, or a file added from
+somebody's disk (training_orthophotos)."""
 
 import functools
 from pathlib import Path
@@ -65,9 +66,11 @@ def list_orthophotos():
 
 @router.post("/uploads", response_model=schemas.TrainingUploadOut, status_code=201)
 def begin_upload(payload: schemas.TrainingUploadIn):
-    """Adds an orthophoto from a disk: say its name and size, send it in pieces, finish."""
+    """Adds an orthophoto from a disk, or a band or index of one that is there:
+    say its name and size, send it in pieces, finish."""
     try:
-        return {"upload_id": training_orthophotos.begin(payload.filename, payload.size_bytes), "received": 0}
+        return {"received": 0, "upload_id": training_orthophotos.begin(
+            payload.filename, payload.size_bytes, payload.belongs_to, payload.layer)}
     except TrainingProblem as exc:
         raise HTTPException(422, str(exc)) from exc
 
@@ -85,6 +88,7 @@ def add_piece(upload_id: str, offset: int, file: UploadFile):
 
 @router.post("/uploads/{upload_id}/finish", response_model=schemas.TrainingOrthophotoOut, status_code=201)
 def finish_upload(upload_id: str):
+    """Returns the orthophoto the file is, or belongs to."""
     try:
         name = training_orthophotos.finish(upload_id)
     except LookupError as exc:
@@ -101,12 +105,26 @@ def cancel_upload(upload_id: str):
 
 @router.delete("/orthophotos/{source_id}", response_model=schemas.TrainingDeletedOut)
 def delete_orthophoto(source_id: str, db: Session = Depends(get_db)):
-    """Deletes AgroTwin's copy and the images cut from it. Files somebody added to its folder stay."""
+    """Deletes AgroTwin's copy, its bands and indices, and the images cut from them.
+    Files somebody added to its folder stay."""
     try:
         return {"deleted": source_id, "files_left": training_orthophotos.delete(_source("orthophotos", source_id, db))}
     except TrainingProblem as exc:
         raise HTTPException(409, str(exc)) from exc
     except OSError as exc:  # Windows does not delete a file somebody is reading
+        raise HTTPException(409, IN_USE) from exc
+
+
+@router.delete("/orthophotos/{source_id}/layers/{layer}", status_code=204)
+def delete_layer(source_id: str, layer: str, db: Session = Depends(get_db)):
+    """Takes a band or an index away from an added orthophoto. The images cut from it stay."""
+    try:
+        training_orthophotos.delete_layer(_source("orthophotos", source_id, db), layer)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except TrainingProblem as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except OSError as exc:
         raise HTTPException(409, IN_USE) from exc
 
 
@@ -135,9 +153,9 @@ def estimate_images(payload: schemas.TrainingOptions, source: Source = Depends(_
     """About how many images these settings make, and in which folders. Writes nothing."""
     options = Options(**payload.model_dump())
     try:
-        path, outline = training_service.check(source, options)
+        maps, outline = training_service.check(source, options)
         db.close()  # the first look at a big map takes seconds
-        return training_service.estimate(source, path, outline, options)
+        return training_service.estimate(source, maps, outline, options)
     except TrainingProblem as exc:
         raise HTTPException(422, str(exc)) from exc
 
@@ -145,7 +163,7 @@ def estimate_images(payload: schemas.TrainingOptions, source: Source = Depends(_
 @router.post("/{where}/{source_id}/sets", response_model=schemas.ProcessingJobOut, status_code=202)
 def make_set(where: Where, payload: schemas.TrainingOptions, source: Source = Depends(_source),
              db: Session = Depends(get_db)):
-    """Queues new images: a set for each file type. The orthophoto and earlier sets are not changed."""
+    """Queues new images: a set for each layer and file type. The orthophoto and earlier sets are not changed."""
     options = Options(**payload.model_dump())
     try:
         training_service.check(source, options)  # says now what is wrong, not after the wait
@@ -165,15 +183,20 @@ def make_set(where: Where, payload: schemas.TrainingOptions, source: Source = De
 
 
 @router.get("/{where}/{source_id}/sets/{name}/download")
-def download_set(folder: Path = Depends(_set), db: Session = Depends(get_db)):
-    """The set in one ZIP, made while it is sent."""
+def download_set(together: bool = False, folder: Path = Depends(_set), db: Session = Depends(get_db)):
+    """The set in one ZIP, made while it is sent. `together`: with the sets that
+    have the same images of the other maps, a folder for each."""
     from app.services.zip_stream import ZipStream
 
-    archive = ZipStream(training_service.archive_files(folder), hold_open=False)
+    name, folders = folder.name, [folder]
+    if together:
+        group, folders = training_service.together(folder.parent, folder.name)
+        name = f"{group}_all"
+    archive = ZipStream(training_service.archive_files(folders), hold_open=False)
     db.close()  # sending can take minutes: no database connection stays taken through it
     return StreamingResponse(archive, media_type="application/zip", headers={
         "Content-Length": str(archive.size),
-        "Content-Disposition": f"attachment; filename*=utf-8''{quote(f'{folder.name}.zip')}"})
+        "Content-Disposition": f"attachment; filename*=utf-8''{quote(f'{name}.zip')}"})
 
 
 @router.get("/{where}/{source_id}/sets/{name}/images/{file}")

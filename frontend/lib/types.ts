@@ -334,10 +334,12 @@ export type TrainingWhere = "flights" | "orthophotos";
 export interface TrainingOptions {
   kind: "detailed" | "quick" | "imported" | "added";
   layer: string;
+  /** Layers cut with it, on the same squares. */
+  also: string[];
   area: "field" | "full";
   tile_px: number;
   overlap_percent: number;
-  /** both: a set of JPG and one of TIFF, with the same pieces. */
+  /** both: a set of JPG and one of TIFF for each layer, with the same pieces. */
   format: "both" | "jpg" | "png" | "tif";
   quality: number;
   edges: "shift" | "mirror";
@@ -353,8 +355,13 @@ export interface TrainingFlight {
 
 export interface TrainingOrthophoto {
   id: string;
+  /** With the maps added to it. */
   size_bytes: number;
   added_at: string;
+  /** Those maps: NIR, NDVI, ... */
+  layers: string[];
+  /** Maps of the same field can be added to it. */
+  is_rgb: boolean;
 }
 
 export interface TrainingMap {
@@ -363,18 +370,30 @@ export interface TrainingMap {
   width: number;
   height: number;
   gsd_cm: number | null;
-  /** Colours: can be saved as JPG or PNG. */
+  /** Colours, not measurements. */
   picture: boolean;
+  /** The layer whose pixels it is cut in: maps with the same one show the same squares. */
+  grid: string;
 }
 
 export interface TrainingSet {
   name: string;
   folder: string;
+  /** Sets with the same one hold the same images of different maps or file types. */
+  group: string;
   made_at: string;
+  /** How many are in the folder now. */
   images: number;
   left_out: number;
+  /** Of the grid; null in sets from before this was kept. */
+  rows: number | null;
+  columns: number | null;
   size_bytes: number;
   gsd_cm: number | null;
+  /** Of the map: larger when it was enlarged to the RGB map's pixels. */
+  map_gsd_cm: number | null;
+  /** How many pixels its plants are off their place in the RGB images; null: not measured. */
+  shift_px: number | null;
   options: TrainingOptions;
   /** File names of a few of its images. */
   samples: string[];
@@ -393,6 +412,10 @@ export interface TrainingEstimate {
   left_out: number;
   /** The names of the sets this would make. */
   folders: string[];
+  /** A set that is there already: the new ones get its images. */
+  joins: string | null;
+  /** Sets that hold these images of one of the maps. */
+  already: string[];
 }
 
 /** How much of the computer AgroTwin may use, in % (admins, Settings). */

@@ -101,13 +101,16 @@ export const UPLOAD_BATCH_SIZE = 20;
  * often larger than the proxy lets through. */
 const PIECE_BYTES = 32 * 1024 * 1024;
 
-/** Adds an orthophoto from this computer to Training OP. A piece that does not
- * arrive is sent again; the server says how much it has. */
-async function addOrthophoto(file: File, onProgress: (share: number) => void, signal: AbortSignal): Promise<TrainingOrthophoto> {
-  const { upload_id } = await postJson<{ upload_id: string }>("/api/training/uploads", {
-    filename: file.name,
-    size_bytes: file.size,
-  });
+/** Adds an orthophoto from this computer to Training OP, under the name in
+ * `about`, or a band or index (`layer`) to the orthophoto it belongs to. A piece
+ * that does not arrive is sent again; the server says how much it has. */
+async function addOrthophoto(
+  file: File,
+  about: { filename: string; belongs_to?: string; layer?: string },
+  onProgress: (share: number) => void,
+  signal: AbortSignal,
+): Promise<TrainingOrthophoto> {
+  const { upload_id } = await postJson<{ upload_id: string }>("/api/training/uploads", { ...about, size_bytes: file.size });
   const url = `/api/training/uploads/${upload_id}`;
   try {
     let at = 0;
@@ -309,6 +312,9 @@ export const api = {
   /** Deletes the server's copy and the images cut from it; `files_left`: other files kept in its folder. */
   deleteTrainingOrthophoto: (id: string) =>
     request<{ files_left: number }>(trainingUrl("orthophotos", id), { method: "DELETE" }),
+  /** Takes a band or index away from an added orthophoto; the images cut from it stay. */
+  deleteTrainingLayer: (id: string, layer: string) =>
+    request<void>(`${trainingUrl("orthophotos", id)}/layers/${encodeURIComponent(layer)}`, { method: "DELETE" }),
   getTrainingSource: (where: TrainingWhere, id: string) => request<TrainingSource>(trainingUrl(where, id)),
   getTrainingJob: (where: TrainingWhere, id: string) => request<ProcessingJob | null>(`${trainingUrl(where, id)}/job`),
   estimateTraining: (where: TrainingWhere, id: string, options: TrainingOptions) =>
@@ -317,8 +323,9 @@ export const api = {
     postJson<ProcessingJob>(`${trainingUrl(where, id)}/sets`, options),
   deleteTrainingSet: (where: TrainingWhere, id: string, name: string) =>
     request<{ files_left: number }>(`${trainingUrl(where, id)}/sets/${encodeURIComponent(name)}`, { method: "DELETE" }),
-  trainingZipUrl: (where: TrainingWhere, id: string, name: string) =>
-    `${trainingUrl(where, id)}/sets/${encodeURIComponent(name)}/download`,
+  /** `together`: with the sets of the same group, a folder for each. */
+  trainingZipUrl: (where: TrainingWhere, id: string, name: string, together = false) =>
+    `${trainingUrl(where, id)}/sets/${encodeURIComponent(name)}/download${together ? "?together=true" : ""}`,
   /** `version`: a set deleted and made again keeps its files' names. */
   trainingImageUrl: (where: TrainingWhere, id: string, name: string, file: string, version: string, small = false) =>
     `${trainingUrl(where, id)}/sets/${encodeURIComponent(name)}/images/${encodeURIComponent(file)}?${

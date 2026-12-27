@@ -3,6 +3,7 @@ whole map or field, each lies where its table and its GeoTIFF say, empty ones
 are left out by the map's own transparency (not by dark colours), JPG and TIFF
 go into two folders with the same pieces, nothing is written over, orthophotos
 can be added from a disk in pieces, and only admins may use it.
+(Bands and vegetation indices on the RGB map's squares: test_training_bands.)
 
 Run (from backend/):  python -m tests.test_training_service
 """
@@ -11,6 +12,7 @@ import csv
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -201,8 +203,7 @@ def test_field_and_empty(db):
                (full[0, y:y + 256, x:x + 256] == 3).mean() > 0.75 for x, y in kept)
 
     source = training_service.flight(db, survey)
-    path, outline = training_service.check(source, options)
-    guess = training_service.estimate(source, path, outline, options)
+    guess = training_service.estimate(source, *training_service.check(source, options), options)
     info = json.loads((folder / "dataset.json").read_text())
     assert guess["images"] + guess["left_out"] == info["images"] + info["left_out"] == guess["rows"] * guess["columns"]
     assert abs(guess["images"] - info["images"]) <= 1
@@ -240,8 +241,9 @@ def test_jpg_and_tiff(db):
             picture = np.moveaxis(np.asarray(Image.open(jpg / "images" / row["file"])).astype(int), -1, 0)
             assert np.abs(picture - colours)[:, there].mean() < 6  # the same place (noise is the hardest there is for a JPG)
     # each has its own ZIP, named and packed like the folder
-    assert {name.split("/")[0] for name, _ in training_service.archive_files(tif)} == {tif.name}
+    assert {name.split("/")[0] for name, _ in training_service.archive_files([tif])} == {tif.name}
     assert [s["name"] for s in training_service.sets(root(survey))] == said
+    assert training_service.together(root(survey), tif.name) == (survey.results_folder, [jpg, tif])
 
 
 def test_numbers(db):
@@ -259,8 +261,8 @@ def test_numbers(db):
     assert all(f.startswith(f"{survey.results_folder}_4_r") for f in four)  # no two pictures of a flight have one name
     names = [r["file"] for s in training_service.sets(root(survey)) for r in table(root(survey) / s["name"])]
     assert len(names) == len(set(names))
-    # other layers and maps say so in their names
-    assert make(db, survey, Options(layer="NDVI", format="tif", tile_px=512)) == "NDVI_TIF"
+    # other layers and maps say so in their names; NDVI joins the RGB pictures with its settings
+    assert make(db, survey, Options(layer="NDVI", format="tif", tile_px=512)) == "NDVI_TIF_2"
     assert make_all(db, survey, Options(kind="quick", tile_px=512)) == ["Quick_RGB", "Quick_TIF"]
     # a map made again is another map, also with the same settings
     full = results_service.outputs_dir(survey) / "orthomosaic_odm.tif"
@@ -278,8 +280,8 @@ def test_white_background(db):
     with rasterio.open(write(_TMP / "white.tif", data)) as src:
         seen, sure = training_service._seen(src, src.read())
         assert not sure and not seen[:200].any() and not seen[:, :300].any() and seen[200:, 300:].sum() == 400 * 300 - 400
-        got, filled = training_service._read(src, None, training_service.Tile(0, 0, 300, 200, 256, 256), Options(tile_px=256))
-        assert (got[:, 200:220, 100:120] == 255).all() and filled > 0.99  # it stays white
+        got, there = training_service._read(src, training_service.Tile(0, 0, 300, 200, 256, 256), None, Options(tile_px=256))
+        assert (got[:, 200:220, 100:120] == 255).all() and there.mean() > 0.99  # it stays white
     # a mask inside the file, as with JPEG compression
     with rasterio.Env(GDAL_TIFF_INTERNAL_MASK=True), rasterio.open(
             _TMP / "mask.tif", "w", driver="GTiff", width=600, height=600, count=3, dtype="uint8", compress="jpeg",
@@ -289,8 +291,8 @@ def test_white_background(db):
     with rasterio.open(_TMP / "mask.tif") as src:
         seen, sure = training_service._seen(src, src.read())
         assert sure and seen[:, 300:].all() and not seen[:, :300].any()
-        got, filled = training_service._read(src, None, training_service.Tile(0, 0, 200, 0, 256, 256), Options(tile_px=256))
-        assert not got[:, :, :100].any() and abs(filled - 156 / 256) < 1e-9
+        got, there = training_service._read(src, training_service.Tile(0, 0, 200, 0, 256, 256), None, Options(tile_px=256))
+        assert not got[:, :, :100].any() and abs(there.mean() - 156 / 256) < 1e-9
 
 
 def test_small_map_and_limits(db):
@@ -302,7 +304,7 @@ def test_small_map_and_limits(db):
         with rasterio.open(folder / "images" / row["file"]) as tile:
             assert tile.shape == (2048, 2048)
             assert (tile.read(4)[H:].max() == 0) == (edges == "shift")
-    for bad in (Options(layer="NDVI"), Options(layer="DSM", format="tif"), Options(max_empty_percent=0, tile_px=2048)):
+    for bad in (Options(layer="DSM", format="tif"), Options(also=("NIR",)), Options(max_empty_percent=0, tile_px=2048)):
         try:
             make(db, survey, bad)
             raise AssertionError(f"{bad} was made")
@@ -354,6 +356,12 @@ def test_zip_of_many_files():
     assert len(content) == archive.size
     with zipfile.ZipFile(io.BytesIO(content)) as z:
         assert z.testzip() is None and z.read("set/299.txt").decode() == "299" * 299
+    # and more than the short count in a ZIP can say
+    archive = zip_stream.ZipStream([(f"{i}.txt", here / "3.txt") for i in range(66_000)], hold_open=False)
+    content = b"".join(archive)
+    assert len(content) == archive.size
+    with zipfile.ZipFile(io.BytesIO(content)) as z:
+        assert len(z.namelist()) == 66_000 and z.read("65999.txt") == b"333"
 
 
 def test_api(db):
@@ -383,7 +391,7 @@ def test_api(db):
     assert abs(about["maps"][0]["gsd_cm"] - 5) < 1e-6
     guess = call("POST", f"{at}/estimate", json={"tile_px": 256}).json()
     assert guess["images"] > 0 and guess["folders"] == [f"{survey.results_folder}_RGB", f"{survey.results_folder}_TIF"]
-    for bad in ({"tile_px": 100}, {"overlap_percent": 90}, {"layer": "NDVI"}, {"layer": "../x"}, {"format": "gif"}):
+    for bad in ({"tile_px": 100}, {"overlap_percent": 90}, {"also": ["NIR"]}, {"layer": "../x"}, {"format": "gif"}):
         assert call("POST", f"{at}/estimate", json=bad).status_code == 422
         assert call("POST", f"{at}/sets", json=bad).status_code == 422
 
@@ -405,6 +413,7 @@ def test_api(db):
     assert [made["name"], tiff["name"]] == guess["folders"] and made["images"] == tiff["images"]
     assert (made["options"]["format"], tiff["options"]["format"]) == ("jpg", "tif")
     assert call("POST", f"{at}/estimate", json={"tile_px": 256}).json()["folders"][0].endswith("_RGB_2")
+    assert made["group"] == tiff["group"] == survey.results_folder and made["rows"] * made["columns"] == made["images"] + made["left_out"]
     small = call("GET", f"{at}/sets/{tiff['name']}/images/{tiff['samples'][0]}?small=true")
     assert Image.open(io.BytesIO(small.content)).format == "WEBP"
     assert call("DELETE", f"{at}/sets/{tiff['name']}").json()["files_left"] == 0
@@ -527,7 +536,7 @@ def check_disk(call):
     assert cut("orthophotos/grey", options)["status"] == "COMPLETED"
     grey = call("GET", "orthophotos/grey").json()
     assert grey["maps"][0]["gsd_cm"] is None and [s["images"] for s in grey["sets"]] == [9, 9]
-    rows = table(training_orthophotos.settings.training_dir / "grey" / "grey_RGB")
+    rows = table(training_orthophotos.settings.training_dir / "grey" / "grey_JPG")
     assert rows[0]["centre_longitude"] == "" and rows[-1]["x"] == "444"
     for made in grey["sets"]:
         res = call("GET", f"orthophotos/grey/sets/{made['name']}/images/{made['samples'][0]}?small=true")
@@ -556,6 +565,7 @@ def main():
         test_api(db)
     finally:
         db.close()
+    shutil.rmtree(_TMP, ignore_errors=True)  # 200 MB; stays when a check fails, to be looked at
     print("training images: all checks passed")
 
 
