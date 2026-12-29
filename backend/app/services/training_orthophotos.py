@@ -4,7 +4,9 @@ a flight that is not in AgroTwin.
     data/training/<name>/
         <name>.tif                 the copy that was added; the file on the disk stays as it is
         <name>_NIR.tif, <name>_NDVI.tif, ...
-                                   maps of the same field added to it: bands, vegetation indices
+                                   maps of the same field: the bands, indices and heights added to it,
+                                   and the indices made here from its bands (make_index)
+        boundary.geojson           the field line (training_line), once pictures were cut inside it
         <name>_RGB/, <name>_TIF/, <name>_NIR/, ...
                                    the pictures cut from them, on the same squares (training_service)
 
@@ -29,14 +31,26 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from typing import BinaryIO
 
+import numpy as np
+from sqlalchemy.orm import Session
+
 from app import models
 from app.config import settings
-from app.services import processing_service, progress, results_service, training_service
-from app.services.training_service import MIN_FREE_BYTES, Options, Source, TrainingProblem
+from app.services import (
+    band_tiles,
+    multispectral_service,
+    processing_service,
+    progress,
+    results_service,
+    training_line,
+    training_service,
+)
+from app.services.training_service import LINE, MIN_FREE_BYTES, Line, Options, Source, TrainingProblem
 
 log = logging.getLogger(__name__)
 
@@ -47,6 +61,8 @@ KIND = "added"  # of all the maps of these sources (Options.kind); the orthophot
 LAYER_NAME = re.compile(r"[A-Z][A-Z0-9]*(_[A-Z][A-Z0-9]*)*")  # no NIR_2: that is a folder of NIR's second set
 NO_LAYER_NAME = {"RGB", "TIF", "TIFF", "JPG", "JPEG", "PNG"}  # in the names of the pictures' folders already
 BANDS = ("GREEN", "RED", "RED_EDGE", "NIR")
+INDICES = {index.upper(): bands for index, bands in multispectral_service.INDEX_BANDS.items()}  # NDVI: (NIR, RED), ...
+STRIP_ROWS = 1024  # of a map, read at a time
 
 
 # ---------------------------------------------------------------------------
@@ -81,16 +97,20 @@ def begin(filename: str, size: int, belongs_to: str | None = None, layer: str | 
     for old in here.iterdir():
         if time.time() - old.stat().st_mtime > UPLOAD_KEPT_S:
             old.unlink(missing_ok=True)
-    free = shutil.disk_usage(here).free
-    if free - size < MIN_FREE_BYTES:
-        raise TrainingProblem(f"There is not enough room for this file on AgroTwin's disk: it has "
-                              f"{free / 1024**3:.1f} GB free, and the file is {size / 1024**3:.1f} GB.")
+    _check_room(size)
     upload_id = uuid.uuid4().hex
     path = here / f"{upload_id}.tif"
     path.with_suffix(".json").write_text(json.dumps({"name": Path(name).stem, "size": size, "belongs_to": belongs_to,
                                                      "layer": layer}), encoding="utf-8")
     path.touch()
     return upload_id
+
+
+def _check_room(size: int) -> None:
+    free = shutil.disk_usage(settings.training_dir).free
+    if free - size < MIN_FREE_BYTES:
+        raise TrainingProblem(f"There is not enough room for this file on AgroTwin's disk: it has "
+                              f"{free / 1024**3:.1f} GB free, and the file is {size / 1024**3:.1f} GB.")
 
 
 def _check_layer(name: str, layer: str) -> Source:
@@ -146,13 +166,17 @@ def finish(upload_id: str) -> str:
         raise
     if about["belongs_to"] is not None:
         name = about["belongs_to"]
-        os.replace(path, source.root / f"{source.maps[KIND, ''].stem}_{layer}.tif")
+        os.replace(path, _map_file(source, layer))
     else:
         name = _new_folder(results_service.name_part(about["name"], 80) or "orthophoto")
         os.replace(path, settings.training_dir / name / f"{name}.tif")
     cancel(upload_id)  # what was said about it
     log.info("training: orthophoto %s: %s added", name, layer or "the file")
     return name
+
+
+def _map_file(source: Source, layer: str) -> Path:
+    return source.root / f"{source.maps[KIND, ''].stem}_{layer}.tif"
 
 
 def _new_folder(wanted: str) -> str:
@@ -205,6 +229,52 @@ def cancel(upload_id: str) -> None:
             (_uploads() / f"{upload_id}{suffix}").unlink(missing_ok=True)
 
 
+def make_index(source: Source, index: str) -> None:
+    """Makes NDVI, NDRE or GNDVI from the orthophoto's bands, as a flight has
+    them: in the pixels of the NIR map, before anything is enlarged. The bands'
+    own scale factors are used: each band has another one."""
+    import rasterio
+    from rasterio.errors import RasterioError
+    from rasterio.windows import Window
+
+    _check_layer(source.root.name, index)
+    missing = [band for band in INDICES.get(index, (index,)) if (KIND, band) not in source.maps]
+    if index not in INDICES or missing:
+        raise TrainingProblem(f"{index} needs the {' and '.join(b.replace('_', ' ') for b in INDICES[index])} maps."
+                              if index in INDICES else f"AgroTwin can't make {index}. Add its file instead.")
+    nir_path, other_path = (source.maps[KIND, band] for band in INDICES[index])
+    path = _uploads() / f"{uuid.uuid4().hex}.tif"
+    try:
+        with ExitStack() as stack:
+            nir, other = (stack.enter_context(rasterio.open(p, num_threads="ALL_CPUS")) for p in (nir_path, other_path))
+            if (other.crs, other.transform, other.shape) != (nir.crs, nir.transform, nir.shape):
+                other = stack.enter_context(band_tiles.on_grid(other_path, nir))
+            _check_room(nir.width * nir.height * 4)
+            profile = dict(driver="GTiff", width=nir.width, height=nir.height, count=1, dtype="float32", crs=nir.crs,
+                           transform=nir.transform, nodata=float("nan"), tiled=True, blockxsize=512, blockysize=512,
+                           compress="deflate", predictor=3, num_threads="ALL_CPUS", BIGTIFF="IF_SAFER")
+            with rasterio.open(path, "w", **profile) as out:
+                for top in range(0, nir.height, STRIP_ROWS):
+                    window = Window(0, top, nir.width, min(STRIP_ROWS, nir.height - top))
+                    (a, there), (b, also) = (_values(src, window) for src in (nir, other))
+                    with np.errstate(divide="ignore", invalid="ignore"):
+                        value = np.where(there & also & (a + b > 0), (a - b) / (a + b), np.nan)
+                    out.write(value.astype(np.float32), 1, window=window)
+        os.replace(path, _map_file(source, index))
+    except (OSError, RasterioError) as exc:
+        log.warning("training: %s of %s: %s", index, source.root.name, exc)
+        raise TrainingProblem(f"{index} could not be made: a band's file can't be read, or AgroTwin's disk is full.") from exc
+    finally:
+        path.unlink(missing_ok=True)
+    log.info("training: orthophoto %s: %s made from its bands", source.root.name, index)
+
+
+def _values(src, window) -> tuple[np.ndarray, np.ndarray]:
+    """What a band's map measured, and where."""
+    data = src.read(window=window)
+    return data[0] * src.scales[0] + src.offsets[0], training_service.where_seen(src, data, window)[0]
+
+
 # ---------------------------------------------------------------------------
 # the orthophotos on disk
 # ---------------------------------------------------------------------------
@@ -247,24 +317,33 @@ def listing() -> list[dict]:
     return sorted(out, key=lambda o: o["added_at"], reverse=True)
 
 
-def find(name: str) -> Source | None:
-    """An added orthophoto; a name is never used as a path."""
+def find(name: str, db: Session | None = None) -> Source | None:
+    """An added orthophoto; a name is never used as a path. With `db` it has the
+    line of the AgroTwin field on the same ground, until another one is chosen."""
     folder = next((p for p in settings.training_dir.iterdir() if p.name == name), None)
     files = _files(folder) if folder else {}
     if not files:
         return None
-    return Source(label=results_service.name_part(name, 80) or "orthophoto", root=folder,
-                  maps={(KIND, layer): path for layer, path in files.items()}, about={"orthophoto": files[""].name})
+
+    def line() -> Line | None:
+        lines = training_line.fields(db, files[""]) if db is not None and training_line.base_map(source) else []
+        return training_line.of_field(lines[0]) if lines else None
+
+    source = Source(label=results_service.name_part(name, 80) or "orthophoto", root=folder,
+                    maps={(KIND, layer): path for layer, path in files.items()}, about={"orthophoto": files[""].name},
+                    automatic=line)
+    return source
 
 
 def delete(source: Source) -> int:
-    """Deletes the copy, the maps added to it and the sets cut from them.
+    """Deletes the copy, the maps added to it, its field line and the sets cut from them.
     Returns how many other files (labels, say) were left in its folder."""
     _check_idle(source)
     for path in source.maps.values():
         _delete_file(path)
     for made in training_service.sets(source.root):
         training_service.delete(source.root / made["name"])
+    (source.root / LINE).unlink(missing_ok=True)
     _jobs.pop(source.root.name, None)
     try:
         source.root.rmdir()
@@ -309,6 +388,8 @@ def job(name: str) -> models.ProcessingJob | None:
 
 
 def start(source: Source, options: Options) -> models.ProcessingJob:
+    if options.area == "field":
+        training_line.keep(source)  # the job then reads it from its file, not from the database
     name, now = source.root.name, processing_service.utcnow()
     (step,) = processing_service.TRAINING_STEPS
     with _lock:

@@ -473,7 +473,7 @@ def run_training_job(db: Session, job: models.ProcessingJob, options) -> None:
     from app.services import training_service
 
     source = training_service.flight(db, job.survey)
-    line = source.outline() if options.area == "field" else None
+    line = source.line() if options.area == "field" else None
     db.commit()  # minutes of reading and writing files: no transaction stays open through it
-    training_service.run(dataclasses.replace(source, outline=lambda: line), options)
+    training_service.run(dataclasses.replace(source, automatic=lambda: line), options)
     _complete(db, job, "training_tiles")

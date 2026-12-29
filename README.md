@@ -244,8 +244,15 @@ last admin. Switching an account off instead keeps everything.
 6. **Training OP** (`/training`, admins): cut an orthophoto into square images
    (JPG, PNG or TIFF) for labelling and for training a model, such as a weed
    detector. The orthophoto is a flight's map or a TIFF from your own disk, and
-   is never changed. Choose the size, the overlap, and the field line or the
-   whole map; empty images are left out.
+   is never changed. Both have the same options. Choose the size, the overlap,
+   and the inside of the field line or the whole map; empty images are left out.
+   The field line is a flight's own, or for a file from your disk that of the
+   AgroTwin field on the same ground. **Show or change it** lays it on the map:
+   drag its corners, draw a new one, take another field's, or read a KML, KMZ or
+   GeoJSON file. It counts for these images only: the field's outline, its acres
+   and its crop health stay as they are.
+   Add the bands together with the RGB file from your disk, and AgroTwin makes
+   NDVI, NDRE and GNDVI from them, as it does for a flight.
    The bands (Green, Red, Red Edge, NIR) and the vegetation indices are cut on
    the same squares as the RGB map. Their maps have larger pixels, so they are
    first enlarged to the RGB map's pixels; an index made from the RGB map alone

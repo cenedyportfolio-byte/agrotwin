@@ -195,29 +195,34 @@ def preview(survey_id: str, file: CroppedFile) -> Path:
     """A small picture (WebP) of the copy, in the colours its layer has in the
     app and transparent outside the line. Kept in the cache: crop_survey makes
     it with the copy; it is made here when it is not there."""
+    # with the copy's time in its name: the picture of an earlier copy is never taken for this one's
+    path = settings.asset_previews_cache_dir / f"cropped_{survey_id}_{file.path.stem}_{int(file.path.stat().st_mtime)}.webp"
+    if not path.exists():
+        storage_service.write_atomic(path, small_picture(file.path, file.layer, PREVIEW_PX))
+    return path
+
+
+def small_picture(path: Path, layer: str, size_px: int) -> bytes:
+    """The whole map as a WebP of `size_px` on its long side, in the colours its
+    layer has in the app; a layer the app doesn't know is shown as it is."""
     import rasterio
     from PIL import Image
     from rasterio.enums import Resampling
 
     from app.services.orthomosaic_service import to_display
 
-    # with the copy's time in its name: the picture of an earlier copy is never taken for this one's
-    path = settings.asset_previews_cache_dir / f"cropped_{survey_id}_{file.path.stem}_{int(file.path.stat().st_mtime)}.webp"
-    if path.exists():
-        return path
-    with rasterio.open(file.path, num_threads="ALL_CPUS") as src:
-        shrink = min(1.0, PREVIEW_PX / max(src.width, src.height))
+    with rasterio.open(path, num_threads="ALL_CPUS") as src:
+        shrink = min(1.0, size_px / max(src.width, src.height))
         size = max(1, round(src.height * shrink)), max(1, round(src.width * shrink))
         bands = list(src.indexes)[:3]
         data = src.read(bands, out_shape=(len(bands), *size), resampling=Resampling.average, masked=True)
         dtype = src.dtypes[0]
-    asset_type = next(t for t, layer in LAYERS.items() if layer == file.layer)
+    asset_type = next((t for t, name in LAYERS.items() if name == layer), "orthomosaic")
     picture = to_display(data.filled(0).astype(np.float32), ~np.ma.getmaskarray(data)[0],
                          "dsm" if asset_type == "dtm" else asset_type, dtype)  # both are heights
     out = io.BytesIO()
     Image.fromarray(picture).save(out, "WEBP", quality=80)
-    storage_service.write_atomic(path, out.getvalue())
-    return path
+    return out.getvalue()
 
 
 def archive_files(survey: models.Survey) -> list[tuple[str, Path]]:

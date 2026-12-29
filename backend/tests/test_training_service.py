@@ -278,7 +278,7 @@ def test_white_background(db):
     data[:, 400:420, 400:420] = 255  # a white ground target in the field
     data[:, 0:9, 0:9] = 1  # JPEG blurs a background a little
     with rasterio.open(write(_TMP / "white.tif", data)) as src:
-        seen, sure = training_service._seen(src, src.read())
+        seen, sure = training_service.where_seen(src, src.read())
         assert not sure and not seen[:200].any() and not seen[:, :300].any() and seen[200:, 300:].sum() == 400 * 300 - 400
         got, there = training_service._read(src, training_service.Tile(0, 0, 300, 200, 256, 256), None, Options(tile_px=256))
         assert (got[:, 200:220, 100:120] == 255).all() and there.mean() > 0.99  # it stays white
@@ -289,7 +289,7 @@ def test_white_background(db):
         dst.write(data)
         dst.write_mask(np.broadcast_to(np.arange(600) >= 300, (600, 600)))
     with rasterio.open(_TMP / "mask.tif") as src:
-        seen, sure = training_service._seen(src, src.read())
+        seen, sure = training_service.where_seen(src, src.read())
         assert sure and seen[:, 300:].all() and not seen[:, :300].any()
         got, there = training_service._read(src, training_service.Tile(0, 0, 200, 0, 256, 256), None, Options(tile_px=256))
         assert not got[:, :, :100].any() and abs(there.mean() - 156 / 256) < 1e-9
@@ -385,7 +385,7 @@ def test_api(db):
     assert client.get("/api/training/flights").status_code == 401
     assert survey.id in [f["id"] for f in call("GET", "flights").json()]
     about = call("GET", at).json()
-    assert about["has_outline"] and about["sets"] == []
+    assert about["line"]["made_from"] == "photos" and about["area"] == "field" and about["sets"] == []
     assert [(m["kind"], m["layer"], m["picture"]) for m in about["maps"]] == [
         ("detailed", "RGB", True), ("detailed", "NDVI", False), ("quick", "RGB", True)]
     assert abs(about["maps"][0]["gsd_cm"] - 5) < 1e-6
@@ -501,10 +501,10 @@ def check_disk(call):
 
     at = "orthophotos/0523-100ft"
     about = call("GET", at).json()
-    assert not about["has_outline"] and [(m["kind"], m["layer"], m["picture"]) for m in about["maps"]] == [("added", "", True)]
+    assert about["line"] is None and about["area"] == "full" and [(m["kind"], m["layer"], m["picture"]) for m in about["maps"]] == [("added", "", True)]
     assert call("GET", f"{at}/job").json() is None and call("GET", "orthophotos/..%2Fresults").status_code == 404
     options = {"kind": "added", "layer": "", "area": "full", "tile_px": 256}
-    assert call("POST", f"{at}/sets", json={**options, "area": "field"}).status_code == 422  # no outline
+    assert call("POST", f"{at}/sets", json={**options, "area": "field"}).status_code == 422  # no line
     guess = call("POST", f"{at}/estimate", json=options).json()
 
     def cut(at, options):

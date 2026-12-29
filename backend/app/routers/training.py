@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from app import auth, models, schemas
 from app.database import get_db
-from app.services import job_runner, processing_service, training_orthophotos, training_service
+from app.services import job_runner, processing_service, training_line, training_orthophotos, training_service
 from app.services.training_service import Options, Source, TrainingProblem
 
 router = APIRouter(prefix="/api/training", tags=["training"], dependencies=[Depends(auth.require_admin)])
@@ -35,7 +35,7 @@ def _survey(source_id: str, db: Session) -> models.Survey:
 def _source(where: Where, source_id: str, db: Session = Depends(get_db)) -> Source:
     if where == "flights":
         return training_service.flight(db, _survey(source_id, db))
-    source = training_orthophotos.find(source_id)
+    source = training_orthophotos.find(source_id, db)
     if source is None:
         raise HTTPException(404, "Orthophoto not found")
     return source
@@ -128,24 +128,109 @@ def delete_layer(source_id: str, layer: str, db: Session = Depends(get_db)):
         raise HTTPException(409, IN_USE) from exc
 
 
+@router.post("/orthophotos/{source_id}/layers/{layer}", response_model=schemas.TrainingOrthophotoOut, status_code=201)
+def make_index(source_id: str, layer: str, db: Session = Depends(get_db)):
+    """Makes NDVI, NDRE or GNDVI from the bands that were added to the orthophoto."""
+    source = _source("orthophotos", source_id, db)
+    db.close()  # seconds of reading maps
+    try:
+        training_orthophotos.make_index(source, layer)
+    except TrainingProblem as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return next(o for o in training_orthophotos.listing() if o["id"] == source_id)
+
+
 # ── one flight or orthophoto ─────────────────────────────────────────────────
 
 
+def _job(where: Where, source_id: str, db: Session) -> models.ProcessingJob | None:
+    return processing_service.latest_job(_survey(source_id, db)) if where == "flights" else training_orthophotos.job(source_id)
+
+
+def _line_out(line: training_service.Line | None) -> dict | None:
+    return line and {"made_from": line.made_from, "name": line.name, "chosen": line.chosen,
+                     "area_hectares": training_line.hectares(line)}
+
+
 @router.get("/{where}/{source_id}", response_model=schemas.TrainingSourceOut)
-def get_source(source: Source = Depends(_source)):
-    """Its maps, and the sets made from them."""
-    return {"maps": training_service.maps(source), "sets": training_service.sets(source.root),
-            "has_outline": source.outline() is not None}
+def get_source(source: Source = Depends(_source), db: Session = Depends(get_db)):
+    """Its maps, the sets made from them, and its field line."""
+    line, sets = source.line(), training_service.sets(source.root)
+    db.close()  # the first look at a big map takes seconds
+    return {"maps": training_service.maps(source), "sets": sets, "line": _line_out(line),
+            "can_have_line": training_line.base_map(source) is not None,
+            "area": training_line.first_area(source, line, sets)}
 
 
 @router.get("/{where}/{source_id}/job", response_model=schemas.ProcessingJobOut | None)
 def get_job(where: Where, source_id: str, db: Session = Depends(get_db)):
     """Its latest job; a flight's can also be the making of its map."""
-    if where == "flights":
-        job = processing_service.latest_job(_survey(source_id, db))
-    else:
-        job = training_orthophotos.job(source_id)
+    job = _job(where, source_id, db)
     return processing_service.job_to_dict(job) if job else None
+
+
+# ── its field line ───────────────────────────────────────────────────────────
+
+
+def _idle_source(where: Where, source_id: str, source: Source = Depends(_source), db: Session = Depends(get_db)) -> Source:
+    """For changing its line: not while pictures are cut, or wait to be cut, inside it."""
+    if processing_service.is_running(_job(where, source_id, db)):
+        raise HTTPException(409, BUSY)
+    return source
+
+
+@router.get("/{where}/{source_id}/line", response_model=schemas.TrainingLineOnMapOut)
+def get_line(source: Source = Depends(_source), db: Session = Depends(get_db)):
+    """The line as it lies on the map, and the fields whose line could be taken."""
+    line, base = source.line(), training_line.base_map(source)
+    try:
+        return {**training_line.on_picture(source, line), "line": _line_out(line),
+                "fields": training_line.fields(db, base[1]) if base else []}
+    except TrainingProblem as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.get("/{where}/{source_id}/line/picture")
+def get_line_picture(source: Source = Depends(_source), db: Session = Depends(get_db)):
+    """The map as a small picture, to draw the line on."""
+    db.close()  # the first look at a big map takes seconds
+    try:
+        return Response(training_line.picture(source), media_type="image/webp", headers={"Cache-Control": "private, no-cache"})
+    except TrainingProblem as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.put("/{where}/{source_id}/line", status_code=204)
+def set_line(payload: schemas.TrainingLineIn, source: Source = Depends(_idle_source), db: Session = Depends(get_db)):
+    """Chooses a line that was drawn, or the line of a field. Only for its
+    training pictures: the field and its crop health stay as they are."""
+    try:
+        if payload.field_id is None:
+            training_line.draw(source, payload.rings or [])
+        elif field := db.get(models.Field, payload.field_id):
+            training_line.take(source, field)
+        else:
+            raise HTTPException(404, "Field not found")
+    except TrainingProblem as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.post("/{where}/{source_id}/line/file", status_code=204)
+def set_line_from_file(file: UploadFile, source: Source = Depends(_idle_source)):
+    """Chooses the outline in a KML, KMZ or GeoJSON file."""
+    try:
+        training_line.read(source, file.file.read(), file.filename or "the file")
+    except TrainingProblem as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.delete("/{where}/{source_id}/line", status_code=204)
+def forget_line(source: Source = Depends(_idle_source)):
+    """Back to the line that is found by itself, if there is one."""
+    training_line.forget(source)
+
+
+# ── cutting ──────────────────────────────────────────────────────────────────
 
 
 @router.post("/{where}/{source_id}/estimate", response_model=schemas.TrainingEstimateOut)

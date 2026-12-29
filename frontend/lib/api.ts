@@ -24,8 +24,10 @@ import type {
   SurveyAsset,
   SurveyAvailability,
   SurveyImage,
+  Corner,
   TrainingEstimate,
   TrainingFlight,
+  TrainingLineOnMap,
   TrainingOptions,
   TrainingOrthophoto,
   TrainingSource,
@@ -315,7 +317,27 @@ export const api = {
   /** Takes a band or index away from an added orthophoto; the images cut from it stay. */
   deleteTrainingLayer: (id: string, layer: string) =>
     request<void>(`${trainingUrl("orthophotos", id)}/layers/${encodeURIComponent(layer)}`, { method: "DELETE" }),
+  /** NDVI, NDRE or GNDVI, made from the bands of an added orthophoto. */
+  makeTrainingIndex: (id: string, index: string, signal?: AbortSignal) =>
+    request<TrainingOrthophoto>(`${trainingUrl("orthophotos", id)}/layers/${index}`, { method: "POST", signal }),
   getTrainingSource: (where: TrainingWhere, id: string) => request<TrainingSource>(trainingUrl(where, id)),
+  getTrainingLine: (where: TrainingWhere, id: string) => request<TrainingLineOnMap>(`${trainingUrl(where, id)}/line`),
+  /** The map the line is drawn on. */
+  trainingLinePictureUrl: (where: TrainingWhere, id: string) => `${trainingUrl(where, id)}/line/picture`,
+  setTrainingLine: (where: TrainingWhere, id: string, line: { rings: Corner[][] } | { field_id: string }) =>
+    request<void>(`${trainingUrl(where, id)}/line`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(line),
+    }),
+  /** `file`: KML, KMZ or GeoJSON. */
+  setTrainingLineFile: (where: TrainingWhere, id: string, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request<void>(`${trainingUrl(where, id)}/line/file`, { method: "POST", body: form });
+  },
+  forgetTrainingLine: (where: TrainingWhere, id: string) =>
+    request<void>(`${trainingUrl(where, id)}/line`, { method: "DELETE" }),
   getTrainingJob: (where: TrainingWhere, id: string) => request<ProcessingJob | null>(`${trainingUrl(where, id)}/job`),
   estimateTraining: (where: TrainingWhere, id: string, options: TrainingOptions) =>
     postJson<TrainingEstimate>(`${trainingUrl(where, id)}/estimate`, options),

@@ -7,6 +7,8 @@ const NAMES: Record<string, string> = {
   RED: "Red",
   RED_EDGE: "Red edge",
   FALSE_COLOR: "False color",
+  DSM: "Height map (DSM)",
+  DTM: "Ground height (DTM)",
 };
 
 export function layerName(layer: string): string {
@@ -20,10 +22,18 @@ export function layerNames(layers: string[]): string {
 
 /** The bands and indices of a flight's own maps: the same names for files from a disk. */
 export const BANDS_AND_INDICES = ["GREEN", "RED", "RED_EDGE", "NIR", "NDVI", "NDRE", "GNDVI"];
+/** A flight's other maps: they are cut in their own pixels. */
+export const OTHER_MAPS = ["FALSE_COLOR", "DSM", "DTM"];
+/** The indices AgroTwin makes, and the bands it needs (backend training_orthophotos.INDICES). */
+const MADE_FROM: Record<string, string[]> = { NDVI: ["NIR", "RED"], NDRE: ["NIR", "RED_EDGE"], GNDVI: ["NIR", "GREEN"] };
+
+/** The indices that are not among these maps, but can be made from them. */
+export function indicesToMake(layers: string[]): string[] {
+  return Object.keys(MADE_FROM).filter((index) => !layers.includes(index) && MADE_FROM[index].every((b) => layers.includes(b)));
+}
 const OTHER_INDICES = ["SAVI", "OSAVI", "MSAVI", "EVI", "LCI", "NDWI", "EXG", "VARI", "GLI", "TGI", "NGRDI", "RGBVI"];
 
-/** What a file seems to hold, by its name: "RGB", a band or an index; "SKIP" for a height
- * map or false color, which show no more than the others; null: the name doesn't say. */
+/** What a file seems to hold, by its name: "RGB", a band, an index or one of OTHER_MAPS; null: the name doesn't say. */
 export function guessLayer(filename: string): string | null {
   const name = filename.replace(/\.tiff?$/i, "");
   const split = (text: string) => text.toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean);
@@ -33,7 +43,10 @@ export function guessLayer(filename: string): string | null {
   const index = words.find((word) => /^(NDVI|NDRE|GNDVI)$/.test(word) || OTHER_INDICES.includes(word));
   if (index) return index;
   if (has("RGB")) return "RGB";
-  if (has("DSM", "DTM", "DEM", "CHM", "CIR", "FALSE", "FALSECOLOR")) return "SKIP";
+  if (has("DTM")) return "DTM";
+  if (has("DSM", "DEM")) return "DSM";
+  if (has("CHM")) return "CHM"; // canopy height
+  if (has("CIR", "FALSE", "FALSECOLOR")) return "FALSE_COLOR";
   if (has("REDEDGE", "EDGE") || last === "RE") return "RED_EDGE";
   if (has("NIR", "INFRARED")) return "NIR";
   if (has("GREEN") || last === "G") return "GREEN";

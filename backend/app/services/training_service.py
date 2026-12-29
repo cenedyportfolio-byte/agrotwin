@@ -22,8 +22,10 @@ file's name; for the quick and imported maps with that word behind it, as in
   names, so an annotation made on one fits all: a square that is too empty in
   one map is left out of all. A map cut later gets the pictures that are there.
 - The full map is only read, one picture at a time, so a map of any size fits
-  in memory. A flight's map can be cut inside the field outline: the same line
-  as the cropped copies (crop_service).
+  in memory.
+- It can be cut inside the field line. A flight's is the line of its cropped
+  copies (crop_service), a file's that of the AgroTwin field on the same ground;
+  another one can be drawn, or read from a file, for either (training_line).
 - The pictures cover everything. Where the last one of a row or column would
   stick out, it is moved back inside ("shift": only real pixels, it overlaps
   its neighbour), or filled up with a mirror image of its own pixels
@@ -61,6 +63,8 @@ from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
+from shapely.errors import ShapelyError
+from shapely.geometry import shape
 from sqlalchemy.orm import Session
 
 from app import models
@@ -77,6 +81,7 @@ RGB = ("RGB", "")  # the layers that give the pixel grid: a flight's RGB map, an
 ALONE = ("FALSE_COLOR", "DSM", "DTM")  # a flight's layers that are cut in their own pixels
 FORMATS = ("jpg", "png", "tif")
 IMAGES, TABLE, INFO = "images", "tiles.csv", "dataset.json"
+LINE = "boundary.geojson"  # next to the sets: the line chosen for this orthophoto
 MAX_TILES = 50_000
 MIN_FREE_BYTES = 2 * 1024**3  # the disk also holds the database
 SMALL_PX = 2048  # the long side of the map's reduced mask that `estimate` counts on
@@ -117,6 +122,16 @@ class Tile:
 
 
 @dataclass(frozen=True)
+class Line:
+    """A field line: what lies outside is not cut."""
+
+    geometry: dict  # GeoJSON, longitude/latitude
+    made_from: str  # photos | flight_plan | field (one in AgroTwin) | drawn | file
+    name: str | None = None  # of that field or file
+    chosen: bool = False  # kept in the file LINE: no other line takes its place by itself
+
+
+@dataclass(frozen=True)
 class Source:
     """What pictures are cut from."""
 
@@ -124,7 +139,23 @@ class Source:
     root: Path  # the folder of its sets
     maps: dict[tuple[str, str], Path]  # (kind, layer) -> GeoTIFF
     about: dict  # what dataset.json says of it
-    outline: Callable[[], dict | None] = lambda: None  # GeoJSON, longitude/latitude
+    automatic: Callable[[], Line | None] = lambda: None  # its field line when none was chosen
+
+    def line(self) -> Line | None:
+        return self._chosen() or self.automatic()
+
+    def _chosen(self) -> Line | None:
+        path = self.root / LINE
+        try:
+            feature = json.loads(path.read_text(encoding="utf-8"))["features"][0]
+            said = feature.get("properties") or {}
+            return Line(feature["geometry"], said.get("made_from", "file"), said.get("name"), chosen=True) \
+                if shape(feature["geometry"]).area > 0 else None
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, LookupError, TypeError, AttributeError, ShapelyError) as exc:  # edited by hand
+            log.warning("training: %s cannot be read: %s", path, exc)
+            return None
 
 
 # ---------------------------------------------------------------------------
@@ -133,9 +164,9 @@ class Source:
 
 
 def flight(db: Session, survey: models.Survey) -> Source:
-    def outline() -> dict | None:
+    def outline() -> Line | None:
         found = flight_outline(survey)
-        return found.geometry if found else None
+        return Line(found.geometry, "flight_plan" if found.from_flight_plan else "photos") if found else None
 
     return Source(
         label=results_service.label(survey),
@@ -143,7 +174,7 @@ def flight(db: Session, survey: models.Survey) -> Source:
         maps={(kind, layer): path for kind, sources in SOURCES.items()
               for layer, path in crop_service.full_maps(db, survey, sources).items()},
         about={"flight": survey.name, "field": survey.field.name if survey.field else None, "survey_id": survey.id},
-        outline=outline,
+        automatic=outline,
     )
 
 
@@ -213,10 +244,10 @@ def check(source: Source, options: Options) -> tuple[dict[str, Path], dict | Non
         raise TrainingProblem("The map's file can't be read.") from exc
     if options.area == "full":
         return found, None
-    outline = source.outline()
-    if outline is None:
-        raise TrainingProblem("There is no field outline to cut along. Choose the whole map instead.")
-    return found, outline
+    line = source.line()
+    if line is None:
+        raise TrainingProblem("There is no field line to cut along. Draw it first, or choose the whole map.")
+    return found, line.geometry
 
 
 def _starts(length: int, tile: int, step: int, edges: str) -> list[int]:
@@ -258,7 +289,7 @@ def _alpha_band(src) -> int | None:
     return src.colorinterp.index(ColorInterp.alpha) + 1 if ColorInterp.alpha in src.colorinterp else None
 
 
-def _seen(src, data: np.ndarray, window=None) -> tuple[np.ndarray, bool]:
+def where_seen(src, data: np.ndarray, window=None) -> tuple[np.ndarray, bool]:
     """Where the map shows something, and whether the file itself says so.
     `data`: all its bands, in `window`."""
     from rasterio.enums import MaskFlags
@@ -305,21 +336,27 @@ def _overview(path: str, _mtime: int, grid: band_tiles.Grid | None) -> tuple[np.
     if grid is not None:
         with band_tiles.on_grid(path, grid, rough=True) as src:
             data = src.read()
-            seen, colours = _seen(src, data)[0], _colours(src)
+            seen, colours = where_seen(src, data)[0], _colours(src)
     else:
         with rasterio.open(path, num_threads="ALL_CPUS") as src:
-            small, alpha, colours = _small(src), _alpha_band(src), _colours(src)
+            small, alpha, colours = small_grid(src), _alpha_band(src), _colours(src)
             if alpha and _is_picture(src):  # its transparency is all there is to know
                 return src.read(alpha, out_shape=(small.height, small.width), resampling=Resampling.nearest) > 0, (0, 255)
             data = src.read(out_shape=(src.count, small.height, small.width), resampling=Resampling.nearest)
-            seen = _seen(src, data)[0]
+            seen = where_seen(src, data)[0]
     values = data[:colours, seen].astype(np.float64)
     values = values[np.isfinite(values)]
     black, white = np.percentile(values, STRETCH) if values.size else (0, 0)
     return seen, (float(black), float(white) if white > black else float(black) + 1)
 
 
-def _small(src) -> band_tiles.Grid:
+def overview(path: Path) -> np.ndarray:
+    """Where the map shows something, on its small_grid."""
+    return _overviews({"": path})[""][0]
+
+
+def small_grid(src) -> band_tiles.Grid:
+    """The pixels of a map's reduced copy."""
     shrink = min(1.0, SMALL_PX / max(src.width, src.height))
     width, height = max(1, round(src.width * shrink)), max(1, round(src.height * shrink))
     return band_tiles.Grid(src.crs, src.transform * src.transform.scale(src.width / width, src.height / height), width, height)
@@ -331,7 +368,7 @@ def _overviews(found: dict[str, Path]) -> dict[str, tuple[np.ndarray, tuple[floa
 
     first, *_ = found
     with rasterio.open(found[first]) as src:
-        grid = _small(src)
+        grid = small_grid(src)
     with _overview_lock, ThreadPoolExecutor(len(found)) as pool:
         views = pool.map(lambda path: _overview(str(path), path.stat().st_mtime_ns, None if path == found[first] else grid),
                          found.values())
@@ -413,7 +450,7 @@ def _read(src, tile: Tile, inside: np.ndarray | None, options: Options) -> tuple
 
     window = Window(tile.x, tile.y, tile.width, tile.height)
     data = src.read(window=window)
-    seen, sure = _seen(src, data, window)
+    seen, sure = where_seen(src, data, window)
     if sure:  # a white target in a file without transparency stays white
         data[:, ~seen] = _empty_value(src)
     if inside is not None:
@@ -751,7 +788,7 @@ def thumbnail(folder: Path, path: Path) -> bytes:
 
         with rasterio.open(path) as src:
             data, dtype = src.read(), src.dtypes[0]
-            seen, _ = _seen(src, data)
+            seen, _ = where_seen(src, data)
         step = max(1, data.shape[1] // THUMB_PX)
         data, seen = data[:3 if len(data) >= 3 else 1, ::step, ::step], seen[::step, ::step]
         layer = json.loads((folder / INFO).read_text(encoding="utf-8"))["options"]["layer"]

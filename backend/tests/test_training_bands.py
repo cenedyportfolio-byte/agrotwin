@@ -354,12 +354,12 @@ def test_kinds_of_files():
     for kind, path in files.items():
         for rough in (False, True):
             with band_tiles.on_grid(path, grid, rough) as src:
-                seen, sure = training_service._seen(src, src.read())
+                seen, sure = training_service.where_seen(src, src.read())
                 assert src.shape == (600, 600) and sure and not seen[:, :147].any() and seen[:, 153:].all(), (kind, rough)
     # a file that says nothing: 0 is a value like others, and outside the file there is nothing
     bare = write(_TMP / "bare.tif", data[:, :200], COARSE)
     with band_tiles.on_grid(bare, grid) as src:
-        seen, sure = training_service._seen(src, src.read())
+        seen, sure = training_service.where_seen(src, src.read())
         assert sure and seen[:299].all() and not seen[301:].any()
 
 

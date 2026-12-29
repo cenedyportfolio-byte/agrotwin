@@ -399,10 +399,39 @@ export interface TrainingSet {
   samples: string[];
 }
 
+/** The field line images are cut inside of (backend training_line). */
+export interface TrainingLine {
+  /** `field`: that of a field in AgroTwin on the same ground. */
+  made_from: "photos" | "flight_plan" | "field" | "drawn" | "file";
+  /** Of the field or the file. */
+  name: string | null;
+  /** By somebody, or kept from the first images; false: found by itself. */
+  chosen: boolean;
+  area_hectares: number;
+}
+
 export interface TrainingSource {
   maps: TrainingMap[];
   sets: TrainingSet[];
-  has_outline: boolean;
+  line: TrainingLine | null;
+  /** It has coordinates. */
+  can_have_line: boolean;
+  /** What is cut unless somebody says otherwise. */
+  area: TrainingOptions["area"];
+}
+
+/** A corner, in shares of the map's width and height. */
+export type Corner = [number, number];
+
+/** The field line as it lies on the map. */
+export interface TrainingLineOnMap {
+  width: number;
+  height: number;
+  /** The outer ring, then holes. */
+  rings: Corner[][];
+  line: TrainingLine | null;
+  /** Those in AgroTwin with a line on this ground. */
+  fields: { id: string; name: string; area_hectares: number | null }[];
 }
 
 export interface TrainingEstimate {

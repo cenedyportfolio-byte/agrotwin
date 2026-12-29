@@ -1,6 +1,7 @@
 """A field outline from a flight-plan file: the area a pilot drew for a mapping
 mission — DJI Pilot 2 keeps it in the mission's KMZ (wpmz/template.kml) — or an
-outline another app exports as KML/KMZ (Google Earth, farm-management software).
+outline another app exports as KML/KMZ (Google Earth, farm-management software)
+or GeoJSON (QGIS, and the boundary.geojson next to AgroTwin's cropped maps).
 It replaces the outline estimated around the camera positions, so the acres and
 the health shares are measured on the real field.
 
@@ -48,7 +49,7 @@ class Boundary:
     area_hectares: float
     center_lat: float
     center_lon: float
-    kind: str  # "DJI mapping mission" or "KML outline"
+    kind: str  # "DJI mapping mission", "KML outline" or "GeoJSON outline"
     notes: list[str] = field(default_factory=list)
 
     @property
@@ -80,14 +81,16 @@ def _documents(raw: bytes) -> list[tuple[str, bytes]]:
 
 def _points(text: str | None) -> list[tuple[float, float]]:
     """KML coordinates ("lon,lat[,alt] lon,lat[,alt] …") without repeats."""
+    return _positions(token.split(",") for token in (text or "").split())
+
+
+def _positions(rows) -> list[tuple[float, float]]:
+    """Longitude and latitude from the first two values of each row, without repeats."""
     out: list[tuple[float, float]] = []
-    for token in (text or "").split():
-        parts = token.split(",")
-        if len(parts) < 2:
-            continue
+    for row in rows:
         try:
-            lon, lat = float(parts[0]), float(parts[1])
-        except ValueError:
+            lon, lat = float(row[0]), float(row[1])
+        except (ValueError, TypeError, LookupError):
             continue
         if not (-180 <= lon <= 180 and -90 <= lat <= 90):
             raise BoundaryFileError(
@@ -129,27 +132,54 @@ def _polygon(outer, holes) -> Polygon | None:
     return poly if isinstance(poly, Polygon) and not poly.is_empty else None
 
 
+def _geojson_polygons(raw: bytes) -> list[Polygon]:
+    """The areas in a GeoJSON file, and the closed lines."""
+    found = []
+
+    def look(part) -> None:
+        if not isinstance(part, dict):
+            return
+        for inner in (part.get("features"), part.get("geometries"), [part.get("geometry")]):
+            for one in inner if isinstance(inner, list) else ():
+                look(one)
+        kind, places = part.get("type"), part.get("coordinates")
+        if kind == "LineString" and len(places) > 3 and places[0] == places[-1]:
+            kind, places = "Polygon", [places]
+        for rings in {"Polygon": [places], "MultiPolygon": places}.get(kind, ()):
+            outer, *holes = [_positions(ring) for ring in rings]
+            found.append(_polygon(outer, holes))
+
+    try:
+        look(json.loads(raw.decode("utf-8-sig")))
+    except (ValueError, TypeError, RecursionError) as exc:
+        if isinstance(exc, BoundaryFileError):
+            raise
+        raise BoundaryFileError("This GeoJSON file could not be read. Is it complete?") from exc
+    return [poly for poly in found if poly is not None]
+
+
 def _area_m2(poly: Polygon) -> float:
     c = poly.centroid
     outer = Polygon(_flat(poly.exterior.coords, c.y, c.x), [_flat(r.coords, c.y, c.x) for r in poly.interiors])
     return outer.area
 
 
-def parse(raw: bytes) -> Boundary:
-    """The field outline in a flight-plan file (KMZ or KML). Raises BoundaryFileError."""
+def parse(raw: bytes, smallest_m2: float = MIN_AREA_M2) -> Boundary:
+    """The field outline in a flight-plan file (KMZ or KML) or a GeoJSON file. Raises BoundaryFileError."""
     if not raw:
         raise BoundaryFileError("The file is empty.")
     if len(raw) > MAX_FILE_BYTES:
         raise BoundaryFileError("This file is too large to be a flight plan (over 20 MB).")
 
-    polygons: list[Polygon] = []
+    geojson = raw.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"{")
+    polygons: list[Polygon] = _geojson_polygons(raw) if geojson else []
     route_only = False
     dji = False
-    for name, data in _documents(raw):
+    for name, data in () if geojson else _documents(raw):
         try:
             root = SafeET.fromstring(data)
         except (SafeET.ParseError, DefusedXmlException, ValueError) as exc:
-            raise BoundaryFileError("This is not a KML or KMZ flight plan; it could not be read.") from exc
+            raise BoundaryFileError("This is not a KML, KMZ or GeoJSON file; it could not be read.") from exc
         in_polygon: set[int] = set()
         for el in root.iter():
             tag = _local(el.tag)
@@ -193,7 +223,7 @@ def parse(raw: bytes) -> Boundary:
     notes: list[str] = []
     if len(polygons) > 1:
         notes.append(f"The file has {len(polygons)} outlines; the largest ({area / M2_PER_ACRE:.1f} acres) is used.")
-    if area < MIN_AREA_M2:
+    if area < smallest_m2:
         raise BoundaryFileError("This outline is too small to be a field (under a tenth of an acre).")
     if area > MAX_AREA_M2:
         raise BoundaryFileError("This outline is too large to be one field (over 10,000 acres). Is it the right file?")
@@ -202,14 +232,19 @@ def parse(raw: bytes) -> Boundary:
     return Boundary(
         geometry={
             "type": "Polygon",
-            "coordinates": [[[round(x, 7), round(y, 7)] for x, y in ring.coords] for ring in (poly.exterior, *poly.interiors)],
+            "coordinates": [[[round(x, 9), round(y, 9)] for x, y in ring.coords] for ring in (poly.exterior, *poly.interiors)],
         },
-        area_hectares=round(area / 10_000, 4),
+        area_hectares=hectares(poly),
         center_lat=c.y,
         center_lon=c.x,
-        kind="DJI mapping mission" if dji else "KML outline",
+        kind="DJI mapping mission" if dji else "GeoJSON outline" if geojson else "KML outline",
         notes=notes,
     )
+
+
+def hectares(poly: Polygon) -> float:
+    """The size of an outline in longitude/latitude."""
+    return round(_area_m2(poly) / 10_000, 4)
 
 
 def _distance_text(m: float) -> str:
@@ -245,7 +280,7 @@ def attach(field, boundary: Boundary, raw: bytes, filename: str) -> None:
     folder = flight_plan_dir(field.id)
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True, exist_ok=True)
-    suffix = ".kmz" if raw[:4] == b"PK\x03\x04" else ".kml"
+    suffix = ".kmz" if raw[:4] == b"PK\x03\x04" else ".geojson" if boundary.kind == "GeoJSON outline" else ".kml"
     (folder / f"flight_plan{suffix}").write_bytes(raw)
 
     field.boundary_geojson = json.dumps(boundary.geometry)

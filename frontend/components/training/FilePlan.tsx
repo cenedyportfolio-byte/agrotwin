@@ -4,13 +4,13 @@ import { useState } from "react";
 import { cn } from "cn";
 import { UploadCloud } from "lucide-react";
 import { fileSize } from "@/lib/bytes";
-import { BANDS_AND_INDICES, guessLayer, layerName } from "@/lib/trainingLayers";
+import { BANDS_AND_INDICES, guessLayer, indicesToMake, layerName, layerNames, OTHER_MAPS } from "@/lib/trainingLayers";
 import type { TrainingOrthophoto } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SELECT } from "./styles";
 
-/** A file to copy to AgroTwin: an orthophoto of its own (`layer` null), or a band or index of one. */
+/** A file to copy to AgroTwin: an orthophoto of its own (`layer` null), or a band or other map of one. */
 export interface ToAdd {
   file: File;
   filename: string;
@@ -19,11 +19,13 @@ export interface ToAdd {
 
 interface Planned {
   file: File;
-  /** RGB, one of BANDS_AND_INDICES, OTHER, SKIP; null: not said yet. */
+  /** RGB, one of MAPS, OTHER, SKIP; null: not said yet. */
   role: string | null;
   /** The name of an OTHER map. */
   name: string;
 }
+
+const MAPS = [...BANDS_AND_INDICES, ...OTHER_MAPS];
 
 function plan(files: File[], fresh: boolean): Planned[] {
   const guesses = files.map((file) => guessLayer(file.name));
@@ -31,7 +33,7 @@ function plan(files: File[], fresh: boolean): Planned[] {
   if (fresh && !guesses.includes("RGB") && guesses.filter((g) => g === null).length === 1) guesses[guesses.indexOf(null)] = "RGB";
   return files.map((file, i) => {
     const guess = guesses[i];
-    const known = guess === null || ["RGB", "SKIP", ...BANDS_AND_INDICES].includes(guess);
+    const known = guess === null || ["RGB", ...MAPS].includes(guess);
     return { file, role: known ? guess : "OTHER", name: known ? "" : guess };
   });
 }
@@ -80,6 +82,9 @@ export function FilePlan({
   const name = ownName ?? (rgb ? orthophotoName(rgb.file.name) : "");
   const problem = problemOf(plans, onto) ?? (rgb && !name.trim() ? "Give the orthophoto a name." : null);
   const count = plans.filter((p) => p.role !== "SKIP").length;
+  const coming = plans.flatMap((p) => p.role ?? []);
+  const there = rgb ? [] : (onto?.layers ?? []);
+  const made = indicesToMake([...there, ...coming]).filter((index) => !indicesToMake(there).includes(index));
 
   return (
     <form
@@ -109,7 +114,7 @@ export function FilePlan({
             >
               {!p.role && <option value="">Choose…</option>}
               <option value="RGB">RGB orthophoto</option>
-              {BANDS_AND_INDICES.map((layer) => (
+              {MAPS.map((layer) => (
                 <option key={layer} value={layer}>
                   {layerName(layer)}
                 </option>
@@ -141,6 +146,11 @@ export function FilePlan({
             Added to <span className="font-medium text-foreground">{onto.id}</span>, to be cut on the same squares as its RGB map.
           </p>
         )
+      )}
+      {!problem && made.length > 0 && (
+        <p className="text-xs text-muted-foreground">
+          AgroTwin makes {layerNames(made)} from the bands, as for a flight.
+        </p>
       )}
       <div className="flex flex-wrap items-center gap-2">
         <Button type="submit" size="lg" disabled={!!problem}>

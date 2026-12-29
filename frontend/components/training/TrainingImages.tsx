@@ -11,6 +11,7 @@ import { ProcessingProgress } from "@/components/surveys/ProcessingProgress";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { FieldLine } from "./FieldLine";
 import { TrainingSets } from "./TrainingSets";
 import { SELECT } from "./styles";
 
@@ -182,7 +183,7 @@ function CutForm({
   const family = all.find((f) => f.key === draft.family) ?? all[0];
   const without = [...draft.without, ...draft.there];
   const chosen = family?.maps.filter((m) => !without.includes(m.layer)) ?? [];
-  const area = source.has_outline ? (draft.area ?? "field") : "full";
+  const area = source.line ? (draft.area ?? source.area) : "full";
   const options = toOptions(draft, chosen, area);
   const sizeOk = Number.isInteger(draft.tile_px) && draft.tile_px >= SMALLEST && draft.tile_px <= LARGEST;
 
@@ -224,18 +225,20 @@ function CutForm({
             </select>
           </Field>
         )}
-        {source.has_outline && (
-          <Field label="Part of the map">
-            <select
-              value={area}
-              onChange={(e) => editSquares({ area: e.target.value as TrainingOptions["area"] })}
-              className={cn(SELECT, "w-full")}
-            >
-              <option value="field">Inside the green field line</option>
-              <option value="full">The whole map</option>
-            </select>
-          </Field>
-        )}
+        <Field label="Part of the map">
+          <select
+            value={area}
+            onChange={(e) => editSquares({ area: e.target.value as TrainingOptions["area"] })}
+            className={cn(SELECT, "w-full")}
+          >
+            <option value="field" disabled={!source.line}>
+              Inside the green field line
+            </option>
+            <option value="full">The whole map</option>
+          </select>
+        </Field>
+        {/* once somebody chose a line, it is the one to cut inside of */}
+        <FieldLine where={where} id={id} source={source} area={area} busy={busy} onChosen={() => editSquares({ area: null })} />
         {family.maps.length > 1 && (
           <MapChoice family={family} without={without} onChange={(now) => edit({ without: now, there: [] })} />
         )}

@@ -7,6 +7,7 @@ Run (from backend/):  python -m tests.test_boundary_file
 """
 
 import io
+import json
 import math
 import os
 import sys
@@ -19,6 +20,7 @@ os.environ["AGROTWIN_DATA_DIR"] = str(_TMP / "data")
 os.environ["AGROTWIN_DATABASE_URL"] = f"sqlite:///{_TMP}/test.db"
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import numpy as np  # noqa: E402
 from starlette.datastructures import UploadFile  # noqa: E402
 
 from app import models  # noqa: E402
@@ -94,6 +96,30 @@ def test_other_kml():
     assert abs(line.area_hectares - 2.25) < 0.03, line.area_hectares
     # an open line is a route, not an outline
     refused(kml(f"<Placemark><LineString><coordinates>{coords(square(150))[:-30]}</coordinates></LineString></Placemark>"), "no field outline")
+
+
+def test_geojson():
+    def file(geometry, **more) -> bytes:
+        feature = {"type": "Feature", "properties": None, "geometry": geometry}
+        return b"\xef\xbb\xbf" + json.dumps({"type": "FeatureCollection", **more, "features": [feature]}).encode()
+
+    ring = [[x, y, 180.0] for x, y in [*square(200), square(200)[0]]]
+    hole = [[x, y] for x, y in [*square(100), square(100)[0]]]
+    b = bfs.parse(file({"type": "Polygon", "coordinates": [ring, hole]}))
+    assert abs(b.area_hectares - 3.0) < 0.03 and b.kind == "GeoJSON outline" and len(b.geometry["coordinates"]) == 2
+    assert np.allclose(b.geometry["coordinates"][0], [c[:2] for c in ring], rtol=0, atol=1e-9)  # to a tenth of a millimetre
+    b = bfs.parse(file({"type": "MultiPolygon", "coordinates": [[hole], [ring]]}))
+    assert abs(b.area_hectares - 4.0) < 0.04 and "2 outlines" in b.notes[0]
+    assert bfs.parse(json.dumps({"type": "GeometryCollection", "geometries": [{"type": "LineString", "coordinates": ring}]}).encode())
+    small = json.dumps({"type": "Polygon", "coordinates": [[*map(list, square(10)), list(square(10)[0])]]}).encode()
+    refused(small, "too small")
+    assert abs(bfs.parse(small, smallest_m2=1).area_hectares - 0.01) < 1e-3
+    refused(file({"type": "LineString", "coordinates": ring[:3]}), "no field outline")
+    refused(file({"type": "Point", "coordinates": ring[0]}), "no field outline")
+    refused(file({"type": "Polygon", "coordinates": [[[627_500, 3_995_600], [627_600, 3_995_600], [627_600, 3_995_700]]]}), "latitude/longitude")
+    refused(file({"type": "Polygon", "coordinates": [ring]})[:-20], "GeoJSON", "complete")
+    for odd in (None, 5, "x", [5], [[5]], [[None]], [["a", "b"]], {}):
+        refused(file({"type": "Polygon", "coordinates": odd}))
 
 
 def test_refusals():
@@ -173,6 +199,10 @@ def test_field_keeps_the_flight_plan():
             res = fields_router.attach_boundary_file(field.id, UploadFile(io.BytesIO(dji_kmz()), filename="v2.kmz"), db)
             assert res["rechecking"] == 1 and queued == [survey.id], (res["rechecking"], queued)
 
+            outline = json.dumps({"type": "Polygon", "coordinates": [[*map(list, square(200)), list(square(200)[0])]]}).encode()
+            fields_router.attach_boundary_file(field.id, UploadFile(io.BytesIO(outline), filename="boundary.geojson"), db)
+            assert [f.name for f in fields_router._flight_plan_dir(field.id).iterdir()] == ["flight_plan.geojson"]
+
             res = fields_router.remove_boundary_file(field.id, db)
             assert res["field"].boundary_source is None and res["field"].boundary_file is None
             assert abs(res["field"].area_hectares - photo_area) < 1e-6
@@ -186,6 +216,7 @@ def test_field_keeps_the_flight_plan():
 def main():
     test_dji_mission()
     test_other_kml()
+    test_geojson()
     test_refusals()
     test_near_the_photos()
     test_field_keeps_the_flight_plan()

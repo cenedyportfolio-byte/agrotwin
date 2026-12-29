@@ -6,7 +6,7 @@ import { cn } from "cn";
 import { Loader2, Plus, Trash2, UploadCloud, X } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { fileSize } from "@/lib/bytes";
-import { guessLayer, layerName } from "@/lib/trainingLayers";
+import { guessLayer, indicesToMake, layerName, layerNames } from "@/lib/trainingLayers";
 import type { TrainingOrthophoto } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { FilePlan, type ToAdd } from "./FilePlan";
@@ -30,6 +30,7 @@ export function AddedOrthophotos({
   const cancel = useRef<AbortController | null>(null);
   const [asked, setAsked] = useState<{ files: File[]; fresh: boolean } | null>(null); // what are these files?
   const [at, setAt] = useState({ file: 0, share: 0 }); // which file is being copied, and how much of it is there
+  const [making, setMaking] = useState<string[]>([]); // the indices being made from the bands
   useEffect(() => () => cancel.current?.abort(), []); // the page is left: nobody waits for it any more
 
   const refresh = () =>
@@ -39,24 +40,41 @@ export function AddedOrthophotos({
       // counted again when the form asks: now it would still ask for a map that was just removed
       qc.invalidateQueries({ queryKey: ["training-estimate", "orthophotos"], refetchType: "none" }),
     ]);
+  /** Makes these indices from the bands, all at once; returns what the server said about those it could not make. */
+  const makeIndices = async (owner: string, indices: string[], signal: AbortSignal): Promise<string[]> => {
+    setMaking(indices);
+    try {
+      const made = await Promise.allSettled(indices.map((index) => api.makeTrainingIndex(owner, index, signal)));
+      return made.flatMap((m) => (m.status === "rejected" && m.reason instanceof ApiError ? [m.reason.message] : []));
+    } finally {
+      setMaking([]);
+    }
+  };
   /** Copies the files one after the other; returns what the server said about those it did not take. */
   const add = useMutation({
     mutationFn: async ({ files, to }: { files: ToAdd[]; to: string | null }) => {
       const { signal } = (cancel.current = new AbortController());
       const refused: string[] = [];
       let owner = to;
+      let layers = list.find((o) => o.id === to)?.layers ?? [];
+      const before = indicesToMake(layers); // somebody took these away, or left them
       try {
         for (const [i, { file, filename, layer }] of files.entries()) {
           setAt({ file: i, share: 0 });
           const about = layer !== null && owner !== null ? { filename, belongs_to: owner, layer } : { filename };
           try {
-            owner = (await api.addTrainingOrthophoto(file, about, (share) => setAt({ file: i, share }), signal)).id;
+            const added = await api.addTrainingOrthophoto(file, about, (share) => setAt({ file: i, share }), signal);
+            owner = added.id;
+            layers = added.layers;
           } catch (err) {
             // one map that doesn't fit: the others may. Without the orthophoto there is nothing to add them to
             if (signal.aborted || !(err instanceof ApiError) || layer === null) throw err;
             refused.push(`${file.name} was not added. ${err.message}`);
           }
         }
+        // as a flight has them; not in place of files of the same indices, which are all here by now
+        const indices = indicesToMake(layers).filter((index) => !before.includes(index));
+        if (owner && indices.length) refused.push(...(await makeIndices(owner, indices, signal)));
       } finally {
         await refresh();
         if (owner) onChoose(owner);
@@ -76,7 +94,14 @@ export function AddedOrthophotos({
     onSettled: refresh,
   });
 
+  const makeMissing = useMutation({
+    mutationFn: ({ id: owner, indices }: { id: string; indices: string[] }) =>
+      makeIndices(owner, indices, (cancel.current = new AbortController()).signal),
+    onSettled: refresh,
+  });
+
   const chosen = list.find((o) => o.id === id) ?? null;
+  const missing = chosen?.is_rgb ? indicesToMake(chosen.layers) : [];
   const choose = (newOne: boolean) => {
     fresh.current = newOne;
     input.current?.click();
@@ -87,7 +112,7 @@ export function AddedOrthophotos({
     add.mutate({ files, to });
   };
   const cancelled = add.isError && add.error.name === "AbortError";
-  const idle = !add.isPending && !asked;
+  const idle = !add.isPending && !makeMissing.isPending && !asked;
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap gap-2">
@@ -164,6 +189,16 @@ export function AddedOrthophotos({
             <Button size="xs" variant="outline" disabled={!idle} onClick={() => choose(false)} className="rounded-full">
               <Plus /> Add bands or indices
             </Button>
+            {missing.length > 0 && idle && (
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() => makeMissing.mutate({ id: chosen.id, indices: missing })}
+                className="rounded-full"
+              >
+                <Plus /> Make {layerNames(missing)} from the bands
+              </Button>
+            )}
           </div>
         ) : (
           <p className="text-xs text-muted-foreground">
@@ -180,9 +215,15 @@ export function AddedOrthophotos({
           onCancel={() => setAsked(null)}
         />
       )}
-      {add.isPending && <Copying files={add.variables.files.map((f) => f.file)} at={at} onCancel={() => cancel.current?.abort()} />}
+      {making.length > 0 ? (
+        <p className="text-sm" aria-live="polite">
+          <Loader2 className="inline animate-spin" size={14} /> Making {layerNames(making)} from the bands…
+        </p>
+      ) : (
+        add.isPending && <Copying files={add.variables.files.map((f) => f.file)} at={at} onCancel={() => cancel.current?.abort()} />
+      )}
       {add.isError && !cancelled && <p className="text-sm text-problem">{add.error.message}</p>}
-      {add.data?.map((text) => (
+      {[...(add.data ?? []), ...(makeMissing.data ?? [])].map((text) => (
         <p key={text} className="text-sm text-problem">
           {text}
         </p>
@@ -192,8 +233,9 @@ export function AddedOrthophotos({
       {idle && (
         <p className="text-xs text-muted-foreground">
           TIFF files (.tif) from OpenDroneMap, WebODM, Metashape, Pix4D or DJI Terra, of any size. Choose the RGB
-          orthophoto together with its bands and vegetation indices to get the same squares of all of them. AgroTwin
-          makes its own copies; the files on your disk stay as they are.
+          orthophoto together with its bands and vegetation indices to get the same squares of all of them. NDVI, NDRE
+          and GNDVI are made from the bands when they are not among the files. AgroTwin makes its own copies; the files
+          on your disk stay as they are.
         </p>
       )}
     </div>

@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -327,10 +327,49 @@ class TrainingSetOut(BaseModel):
     samples: list[str]  # GET .../sets/{name}/images/{sample}
 
 
+class TrainingLineOut(BaseModel):
+    """The field line pictures are cut inside of (training_line)."""
+
+    made_from: str  # photos | flight_plan | field | drawn | file
+    name: str | None = None  # of the field or the file
+    chosen: bool  # by somebody, or kept from the first pictures; False: found by itself
+    area_hectares: float
+
+
 class TrainingSourceOut(BaseModel):
     maps: list[TrainingMapOut]
     sets: list[TrainingSetOut]
-    has_outline: bool
+    line: TrainingLineOut | None = None
+    can_have_line: bool  # it has coordinates
+    area: Literal["field", "full"]  # what is cut unless somebody says otherwise
+
+
+class TrainingLineFieldOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    name: str
+    area_hectares: float | None = None
+
+
+class TrainingLineOnMapOut(BaseModel):
+    """The line for drawing: its rings (the outer one, then holes) as corners in
+    shares of the map's width and height."""
+
+    width: int  # of the map, in pixels
+    height: int
+    rings: list[list[tuple[float, float]]]
+    line: TrainingLineOut | None = None
+    fields: list[TrainingLineFieldOut]  # those in AgroTwin with a line on this ground
+
+
+Corner = tuple[Annotated[float, Field(ge=-100, le=100)], Annotated[float, Field(ge=-100, le=100)]]
+
+
+class TrainingLineIn(BaseModel):
+    """A line drawn on the picture of the map (rings as in TrainingLineOnMapOut), or that of a field."""
+
+    rings: list[Annotated[list[Corner], Field(max_length=5000)]] | None = Field(None, max_length=100)
+    field_id: str | None = None
 
 
 class TrainingEstimateOut(BaseModel):
