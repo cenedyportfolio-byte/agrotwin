@@ -1,10 +1,12 @@
-"""Training OP with the real AI models: enhancing, an outline from a click,
-looking for more of the same, and training a small model. It needs their files
-(the page "AI models" fetches them) and takes a minute or two; what is not on
-this computer is left out. Nothing is downloaded, and no flight is touched.
+"""Training OP with the real AI models: enhancing photos and bands, an outline
+from a click, looking for more of the same and for what somebody types, and
+training a small model. It needs their files (the page "AI models" fetches them)
+and takes some minutes; what is not on this computer is left out. Nothing is
+downloaded, and no flight is touched.
 
 Run (from backend/):  python -m tests.test_training_networks
 Files in another folder:  AGROTWIN_TEST_MODELS=<folder> python -m tests.test_training_networks
+The models in Ollama too:  AGROTWIN_TEST_OLLAMA=http://127.0.0.1:11434 python -m tests.test_training_networks
 """
 
 import os
@@ -27,7 +29,16 @@ import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 from shapely.geometry import Polygon  # noqa: E402
 
-from app.services import gpu, training_ai, training_enhance, training_jobs, training_learn, training_models  # noqa: E402
+from app.services import (  # noqa: E402
+    gpu,
+    ollama,
+    training_ai,
+    training_enhance,
+    training_jobs,
+    training_learn,
+    training_models,
+    training_typed,
+)
 from app.services.training_labels import Project  # noqa: E402
 from app.services.training_upscale import Enlarger  # noqa: E402
 
@@ -62,6 +73,21 @@ def test_enlarged(project: Project):
             moved = cv2.phaseCorrelate(*(cv2.cvtColor(p.astype(np.float32), cv2.COLOR_RGB2GRAY) for p in (small, back)))[0]
             assert abs(back - small).mean() < 8 and max(map(abs, moved)) < 0.1, (method, scale, abs(back - small).mean(), moved)
             print(f"  {method} {scale}x: {time.monotonic() - began:.1f} s, off by {abs(back - small).mean():.1f} of 255")
+
+
+def test_values(project: Project):
+    """A band: every measured value stays, and the network is not further from the real one than plain enlarging."""
+    real = training_ai._picture(project.photos(), project.pictures[0].name)[..., 1].astype(np.float32) / 255  # green, 2 cm
+    small, off = cv2.resize(real, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA), {}
+    for method in ("bicubic", "localsr"):
+        if method == "localsr" and not there(method):
+            continue
+        with Enlarger(method, 2) as enlarger:
+            large = enlarger.values(small, *np.percentile(small, (0.5, 99.5)))
+        assert abs(cv2.resize(large, small.shape[::-1], interpolation=cv2.INTER_AREA) - small).max() < 1e-4
+        off[method] = float(abs(large - real).mean())
+    print("  a band, twice as large:", ", ".join(f"{method} off by {v:.4f}" for method, v in off.items()))
+    assert off.get("localsr", 0) < 1.1 * off["bicubic"]
 
 
 def test_outline(project: Project):
@@ -141,6 +167,27 @@ def test_found(project: Project):
     project.drop_ai()
 
 
+def test_typed(project: Project):
+    """Somebody types what to look for. How much is found depends on the photos, and these are only drawn: no more is asked
+    than marks that lie in the picture, and some on weeds."""
+    pictures = [p for p in project.pictures if weeds_in(p)][:2]
+    for ai, needs in training_typed.NEEDS.items():
+        if not there(*needs):
+            continue
+        began, hits, marks = time.monotonic(), 0, 0
+        look = training_ai.finder(project, "typed", None, training_typed.Wish("find the weeds with large dark green leaves", ai))
+        for p in pictures:
+            found = training_ai.find(project, p.name, look, 0.05)
+            assert all(s.label == "weed" and s.ai and 0 <= v <= SIDE for s in found for point in s.points for v in point)
+            marks += len(found)
+            hits += sum(any(alike(s.points, w.points) > 0.3 for s in found) for w in weeds_in(p))
+        weeds = sum(len(weeds_in(p)) for p in pictures)
+        print(f"  {ai}: typed, {marks} marks in {len(pictures)} pictures, on {hits} of {weeds} weeds, {time.monotonic() - began:.0f} s")
+        assert hits
+    training_typed.unload()
+    training_ai.free()
+
+
 def test_learned(project: Project):
     """A model trained on two thirds of the field finds weeds in the rest."""
     learn = project.pictures[: len(project.pictures) * 2 // 3]
@@ -162,12 +209,16 @@ def main():
     for model in training_models.CATALOGUE.values():
         if (FILES / model.file).is_file():
             shutil.copyfile(FILES / model.file, training_models.folder() / model.file)
+    if os.environ.get("AGROTWIN_TEST_OLLAMA"):
+        ollama.USUAL = (os.environ["AGROTWIN_TEST_OLLAMA"],)
     project = cut(orthophoto("North", nir=False))
     test_enlarged(project)
+    test_values(project)
     if there("sam"):
         test_outline(project)
     if there("yoloe"):
         test_found(project)
+    test_typed(project)
     if there("yolo") and gpu.cuda_torch() is not None:
         test_learned(project)
     training_ai.free()

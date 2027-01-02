@@ -50,7 +50,7 @@ type Tiles = ReturnType<typeof useTiles>;
 
 function drawMap(ctx: CanvasRenderingContext2D, tiles: Tiles, map: TrainingMapLayer, view: View, box: { width: number; height: number }) {
   const coarsest = Math.max(0, Math.ceil(Math.log2(Math.max(map.left + map.width, map.top + map.height) / TILE)));
-  const finest = -Math.log2(map.scale);
+  const finest = Math.floor(-Math.log2(map.scale)); // its own pixels, or a little finer
   const sharp = Math.floor(-Math.log2(view.scale * (window.devicePixelRatio || 1)));
   const wanted = Math.min(Math.max(sharp, finest), coarsest);
   ctx.imageSmoothingEnabled = view.scale < map.scale * 2; // seen from close, its pixels are shown as they are

@@ -400,13 +400,13 @@ class TrainingDeletedOut(BaseModel):
 
 
 class TrainingModelFileOut(BaseModel):
-    """The file of an AI model Training OP can use (training_models.CATALOGUE)."""
+    """An AI model or a program Training OP can use (training_models.CATALOGUE)."""
 
     id: str
     name: str
-    use: Literal["enhance", "label", "train"]
+    use: Literal["enhance", "label", "words", "train", "program"]
     about: str
-    file: str
+    file: str  # its name in the folder, or in Ollama
     url: str
     size_bytes: int
     licence: str
@@ -415,6 +415,9 @@ class TrainingModelFileOut(BaseModel):
     received_bytes: int = 0
     error: str | None = None  # why the last download ended
     problem: str | None = None  # why this computer can't use it
+    get: str | None = None  # the page of the program that is missing for it
+    steps: list[str] = []  # how a person gets it, where AgroTwin can't download it
+    folder: str | None = None  # where that person puts the file
 
 
 class TrainingShownOut(BaseModel):
@@ -455,6 +458,8 @@ class TrainingProjectOut(TrainingGroupOut):
 class TrainingEnhanceIn(BaseModel):
     method: str
     scale: Literal[2, 4] = 2
+    layers: list[str] | None = Field(None, max_length=50)  # None: the photos, or all when there are none
+    values: bool = False  # of bands and indices also a set with their measurements, as TIFF
     format: Literal["jpg", "png"] = "jpg"
     quality: int = Field(95, ge=50, le=100)
 
@@ -463,12 +468,13 @@ class TrainingMapLayerOut(BaseModel):
     """A map for the page "Map" (training_map.maps), and where it lies in the orthophoto's pixels."""
 
     id: str
-    method: str | None = None
-    scale: int
-    left: int
-    top: int
-    width: int
-    height: int
+    layer: str
+    method: str | None = None  # how it was enhanced; None: a map as it is
+    scale: float  # its pixels for each one of the orthophoto
+    left: float
+    top: float
+    width: float
+    height: float
     gsd_cm: float | None = None
     size_bytes: int
     version: str
@@ -559,6 +565,15 @@ class TrainingImportOut(BaseModel):
     shapes: int
 
 
+class TrainingProgramOut(BaseModel):
+    """X-AnyLabeling (training_xany)."""
+
+    here: bool  # the page is open on the computer where it would open
+    problem: str | None = None  # why it can't be opened
+    missing: bool  # because it is not on that computer yet
+    ended: str | None = None  # what went wrong, when it was opened and ended by itself
+
+
 class TrainingLabelsOnMapOut(BaseModel):
     classes: list[dict[str, str]]
     shapes: list[list[float]]  # [class, 1 when an AI drew it and nobody looked, x1, y1, x2, y2, ...] in the map's pixels
@@ -579,8 +594,11 @@ class TrainingOutlineOut(BaseModel):
 
 
 class TrainingFindIn(BaseModel):
-    how: Literal["similar", "model"]
-    model: str | None = None  # one of GET /api/training/learned
+    how: Literal["similar", "model", "typed"]
+    model: str | None = None  # "model": one of GET /api/training/learned
+    text: str = Field("", max_length=300)  # "typed": what to look for, in words
+    ai: Literal["sam3", "vlm", "vlm_large", "words"] | None = None  # "typed": who looks for it (training_typed.NEEDS)
+    label: str | None = None  # "typed": the class its finds get; None: the first one
     confidence: float = Field(0.35, ge=0.05, le=0.95)
 
 

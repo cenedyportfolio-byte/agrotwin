@@ -32,6 +32,8 @@ from app.services import (  # noqa: E402
     training_learn,
     training_models,
 )
+from app.services.training_labels import Shape  # noqa: E402
+from app.services.training_typed import Wish  # noqa: E402
 
 tokens: dict[str, str] = {}
 web = TestClient(app)  # without "with": the API's startup checks Docker
@@ -98,6 +100,13 @@ def test_labels(at: str, project):
     for wrong in ({"label": "", "points": shapes[0]["points"]}, {"label": "weed", "points": [[1, 1], [2, 2]]},
                   {"label": "weed", "points": [[1, 1], [2, 2], [1e9, 3]]}):
         call("PUT", put, expect=422, json={"shapes": [wrong], "checked": True})
+    file = project.folder / "json" / f"{first.name}.json"
+    good = file.read_bytes()
+    file.write_bytes(good[:40])  # half written by another program: nobody draws over it, and the other images go on
+    assert "can't be read" in call("GET", put, expect=422).json()["detail"]
+    assert "can't be read" in call("PUT", put, expect=422, json={"shapes": [], "checked": True}).json()["detail"]
+    assert file.read_bytes() == good[:40] and len(call("GET", f"{at}/labels", expect=200).json()["images"]) == len(project.pictures)
+    file.write_bytes(good)
     call("GET", f"{at}/labels/images/nothing", expect=404)
     call("PUT", f"{at}/labels/images/nothing", expect=404, json={"shapes": shapes, "checked": True})
     call("GET", f"{at.replace(project.group, 'nothing')}/labels", expect=404)
@@ -158,9 +167,10 @@ def test_enhance(at: str, source_at: str):
     larger = next(s for s in there if s["enhanced"])
     assert larger["enhanced"]["scale"] == 2 and larger["images"] == photos["images"]
 
-    plain, high = sorted(call("GET", f"{at}/maps", expect=200).json(), key=lambda m: m["scale"])
-    assert (plain["scale"], high["scale"]) == (1, 2)
-    for found in (plain, high):
+    maps = call("GET", f"{at}/maps", expect=200).json()
+    assert [(m["layer"], m["scale"], m["method"]) for m in maps] == [("", 1, None), ("NIR", 0.5, None), ("", 2, "bicubic")]
+    high = maps[-1]
+    for found in maps:
         tile = call("GET", f"{at}/maps/{found['id']}/tiles/0/0/0", expect=200)
         assert Image.open(io.BytesIO(tile.content)).size == (512, 512) and "immutable" in tile.headers["cache-control"]
     meta = call("GET", f"{at}/maps/{high['id']}/web/tilemeta.json", expect=200).json()
@@ -172,6 +182,23 @@ def test_enhance(at: str, source_at: str):
     call("GET", f"{at}/maps/nothing/tiles/0/0/0", expect=404)
     call("GET", f"{at}/maps/{high['id']}/tiles/99/0/0", expect=404)
 
+    # a band, as pictures and with what was measured
+    part = call("GET", f"{at}/compare", expect=200, params={"name": f"{name}.jpg", "method": "bicubic", "scale": 2, "size": 64, "layer": "NIR"})
+    picture = np.asarray(Image.open(io.BytesIO(part.content)).convert("RGB")).astype(int)
+    assert picture.shape == (128, 128, 3) and np.abs(picture[..., 0] - picture[..., 2]).max() <= 2  # grey
+    call("GET", f"{at}/compare", expect=422, params={"name": f"{name}.jpg", "method": "bicubic", "scale": 2, "layer": "NDVI"})
+    band = {"method": "bicubic", "scale": 2, "layers": ["NIR"], "values": True}
+    for wrong in ({"layers": []}, {"layers": ["NDVI"]}, {"method": "realesrgan"}):
+        call("POST", f"{at}/enhance", expect=422, json=band | wrong)
+    call("POST", f"{at}/enhance", expect=202, json=band)
+    until_done(f"{at}/jobs/enhance")
+    new = {(s["options"]["layer"], s["options"]["format"]) for s in call("GET", source_at, expect=200).json()["sets"] if s["enhanced"]}
+    assert new == {("", "jpg"), ("NIR", "jpg"), ("NIR", "tif")}
+    found = call("GET", f"{at}/maps", expect=200).json()[-1]
+    assert (found["layer"], found["scale"], found["method"]) == ("NIR", 2, "bicubic")
+    call("GET", f"{at}/maps/{found['id']}/tiles/0/0/0", expect=200)
+    assert "there already" in call("POST", f"{at}/enhance", expect=422, json=band).json()["detail"]
+
 
 def test_ai(at: str, source_at: str, project):
     """Jobs, and what may not be done while one runs."""
@@ -181,9 +208,21 @@ def test_ai(at: str, source_at: str, project):
     assert found["by"] == "colour" and len(found["outlines"][found["best"]]) > 4
     call("POST", f"{at}/outline", expect=422, json={"name": project.pictures[0].name})
     call("POST", f"{at}/outline", expect=404, json={"name": "nothing", "points": [[x, y, 1]]})
-    for how in ({"how": "similar"}, {"how": "model", "model": "nothing"}):
+    for how in ({"how": "similar"}, {"how": "model", "model": "nothing"}, {"how": "typed"}, {"how": "typed", "text": "weeds", "ai": "words"},
+                {"how": "typed", "text": "x" * 301, "ai": "words"}, {"how": "typed", "text": "weeds", "ai": "gpt"}):
         call("POST", f"{at}/label-all", expect=422, json=how)
         call("POST", f"{at}/find", expect=422, json={"name": project.pictures[0].name, **how})
+
+    asked = []
+    typed = {"how": "typed", "text": "find weeds", "ai": "vlm", "label": "weed", "confidence": 0.5}
+    real = training_ai.finder, training_ai.find
+    training_ai.finder, training_ai.find = lambda *args: asked.append(args[1:]), lambda *_: [
+        Shape("weed", "rectangle", ((200, 200), (230, 200), (230, 230), (200, 230)), True, 0.6)]
+    try:
+        (one,) = call("POST", f"{at}/find", expect=200, json={"name": project.pictures[0].name, **typed}).json()
+    finally:
+        training_ai.finder, training_ai.find = real
+    assert (one["ai"], one["score"], one["type"]) == (True, 0.6, "rectangle") and asked == [("typed", None, Wish("find weeds", "vlm", "weed"))]
 
     go_on = threading.Event()
     real = training_ai.label_all, training_ai.check_finder

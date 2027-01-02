@@ -5,6 +5,7 @@
 - what needs the graphics card lets the map of a flight go first, and that map
   begins when the card's memory is given back
 - on a large card the detailed map runs beside them, and finds enough memory
+- what one job left on the card is gone when the next one begins
 - pictures a job works with can't be deleted meanwhile
 
 Run (from backend/):  python -m tests.test_training_jobs
@@ -234,6 +235,23 @@ def test_room():
         db.close()
 
 
+def test_empty_card():
+    """What was left on the card goes before a job that needs it, and what the job left there after it."""
+    given: list[str] = []
+    ask = lambda: given.append("back")  # noqa: E731
+    real, gpu.release_gpu_memory = gpu.release_gpu_memory, lambda: None
+    training_jobs.give_back.append(ask)
+    try:
+        for needs, work, expected in ((False, lambda: given.append("work"), ["work"]), (True, lambda: given.append("work"), ["back", "work", "back"]),
+                                      (True, lambda: given.append("work") or 1 / 0, ["back", "work", "back"])):
+            given.clear()
+            ended(training_jobs.start("label", "e", STEPS, work, "", needs_gpu=needs))
+            assert given == expected
+    finally:
+        training_jobs.give_back.remove(ask)
+        gpu.release_gpu_memory = real
+
+
 def test_which_flights():
     """A flight's map on the GPU counts; cutting pictures, and a map that only waits, don't. OpenDroneMap leaves room on a large card."""
     db = SessionLocal()
@@ -292,6 +310,7 @@ def main():
         test_in_use()
         test_flights_first()
         test_room()
+        test_empty_card()
         test_which_flights()
     finally:
         training_jobs.stop_all()  # or a job would go on, and the test never end

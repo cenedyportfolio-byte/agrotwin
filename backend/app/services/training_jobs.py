@@ -74,7 +74,7 @@ _jobs: dict[tuple[str, str], Job] = {}  # the latest of each kind and key
 _lock = threading.Lock()
 _lines = {name: ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"agrotwin-training-{name}") for name in ("cut", "ai")}
 _local = threading.local()
-give_back: list[Callable[[], None]] = []  # what else is asked for the GPU's memory when a flight's map needs it
+give_back: list[Callable[[], None]] = []  # asked for the GPU's memory when a flight's map or the next job needs it
 
 
 def latest(kind: str, key: str) -> Job | None:
@@ -141,6 +141,20 @@ def report(done: float, total: float, unit: str = "", said: str | None = None, w
     progress.report(done, total, unit, said)
     job: Job | None = getattr(_local, "job", None)
     if job is not None and job.needs_gpu and wait:
+        _let_flights_go_first(job)
+
+
+def inside() -> bool:
+    """This is the work of a job."""
+    return getattr(_local, "job", None) is not None
+
+
+def give_way() -> None:
+    """Between two parts of something that takes long: waits while a flight's
+    map needs the GPU, as `report` does."""
+    check()
+    job: Job | None = getattr(_local, "job", None)
+    if job is not None and job.needs_gpu:
         _let_flights_go_first(job)
 
 
@@ -287,6 +301,7 @@ def _run(job: Job, work: Callable[[], dict | None], failure: str) -> None:
     try:
         with progress.tracking(record.id, record.current_step):
             if job.needs_gpu:
+                _give_back()  # of somebody's last click
                 _let_flights_go_first(job)
             job.result = work() or {}
             while record.current_step:
@@ -311,5 +326,7 @@ def _run(job: Job, work: Callable[[], dict | None], failure: str) -> None:
         status = "FAILED"
     finally:
         _local.job = None
+        if job.needs_gpu:
+            _give_back()
     record.finished_at = processing_service.utcnow()
     record.status = status  # last: whoever sees it finds the rest in place

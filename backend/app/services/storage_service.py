@@ -8,7 +8,9 @@ copied, since raw survey folders can be tens of gigabytes.
 
 import os
 import re
+import sys
 import tempfile
+import time
 from pathlib import Path
 
 from PIL import Image
@@ -16,6 +18,20 @@ from PIL import Image
 from app.config import AGROTWIN_ROOT, settings
 
 THUMBNAIL_SIZE = (480, 360)
+PAUSES_S = (0.05, 0.1, 0.2, 0.5, 1, 2)  # after a rename that Windows refused
+
+
+def move(source: Path | str, target: Path | str) -> None:
+    """os.replace: gives a file or a folder its final name, on the same disk.
+    Windows refuses that while a program has it open, if only for a moment, as a
+    virus scanner does with what is new, or X-AnyLabeling with the labels it
+    reads. There it is tried again for some seconds."""
+    for pause in PAUSES_S if sys.platform == "win32" else ():
+        try:
+            return os.replace(source, target)
+        except PermissionError:
+            time.sleep(pause)
+    return os.replace(source, target)
 
 
 def write_atomic(path: Path, data: bytes) -> None:
@@ -25,7 +41,7 @@ def write_atomic(path: Path, data: bytes) -> None:
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-        os.replace(tmp, path)
+        move(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise

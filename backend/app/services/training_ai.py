@@ -2,10 +2,11 @@
 
 - `outline`: one click on a plant, and SAM 2.1 draws its outline. Without SAM,
   or without a graphics card and its packages, the green around the click does.
-- `label_all`: looks for the same kind of plants in all pictures: with YOLOE,
-  which is shown the plants that are outlined already ("similar"), or with a
-  model that was trained here on earlier labels ("model": training_learn).
-  SAM then draws the exact outline of each find.
+- `label_all`: looks for plants in all pictures: with YOLOE, which is shown the
+  ones that are outlined already ("similar"), with a model that was trained here
+  on earlier labels ("model": training_learn), or with an AI that is told in
+  words what to look for ("typed": training_typed). SAM then draws the exact
+  outline of each find.
 
 What a model finds is a proposal. It is kept apart from a person's labels until
 that person has looked at the picture (training_labels.Shape.ai).
@@ -16,6 +17,7 @@ they were made for: a picture that is scaled down loses the small weeds.
 
 from __future__ import annotations
 
+import gc
 import logging
 import math
 import threading
@@ -25,6 +27,7 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -38,10 +41,13 @@ from app.services import (
 from app.services.training_labels import Project, Shape, without_doubles
 from app.services.training_service import IMAGES, RGB, TrainingProblem
 
+if TYPE_CHECKING:
+    from app.services.training_typed import Typed, Wish
+
 log = logging.getLogger(__name__)
 
 KEEP_LOADED_S = 300.0  # the models leave the GPU when nobody used them for so long
-GPU_BYTES = {"sam": 700 * 1024**2, "yoloe": 1500 * 1024**2, "model": 1200 * 1024**2}  # what they take there
+GPU_BYTES = {"sam": 700 * 1024**2, "yoloe": 1500 * 1024**2, "model": 1200 * 1024**2, "sam3": 3900 * 1024**2}  # what they take there
 CLICK_PX = 256  # the part of the picture around a click that SAM looks at: its outlines are finer than in the whole
 REFINE_PX = 512  # the same, for all finds that lie in it
 LOOK_PX = 1024  # the largest part the finders look at
@@ -75,9 +81,10 @@ def _model(key: str, kind: str, load: Callable[[str], object]):
             _timer.cancel()
         try:
             if _loaded.get(key, ("cpu",))[0] == "cpu":
-                # torch keeps what it used: with that given back, what is free is known
-                gpu.release_gpu_memory()
-                place = "cuda" if training_jobs.gpu_room() >= GPU_BYTES[kind] and not training_jobs.flight_on_gpu() else "cpu"
+                place = _place(kind)
+                if place == "cpu" and kind == "sam3" and len(_loaded) > (key in _loaded):
+                    free()  # the others stand in the way of the largest
+                    place = _place(kind)
                 if key not in _loaded or place == "cuda":
                     _loaded[key] = place, load(place)
             yield _loaded[key][1]
@@ -93,10 +100,17 @@ def _model(key: str, kind: str, load: Callable[[str], object]):
             _timer.start()
 
 
+def _place(kind: str) -> str:
+    gpu.release_gpu_memory()  # torch keeps what it used: with that given back, what is free is known
+    return "cuda" if training_jobs.gpu_room() >= GPU_BYTES[kind] and not training_jobs.flight_on_gpu() else "cpu"
+
+
 def free() -> None:
     """Gives the GPU's memory back."""
     with _using:
-        _loaded.clear()
+        if _loaded:
+            _loaded.clear()
+            gc.collect()  # these models refer to themselves: else they stay there until Python happens to tidy up
         gpu.release_gpu_memory()
 
 
@@ -339,6 +353,7 @@ class Find:
     score: float
     label: str
     outline: np.ndarray | None  # as the finder saw it
+    cut: bool = False  # by the edge of the part of the picture it was seen in
 
 
 def parts(size: int, most: int = LOOK_PX, overlap: int = LOOK_OVERLAP) -> list[tuple[int, int]]:
@@ -349,15 +364,19 @@ def parts(size: int, most: int = LOOK_PX, overlap: int = LOOK_OVERLAP) -> list[t
     return [(round(i * (size - most) / (count - 1)), most) for i in range(count)]
 
 
-def _in_parts(picture: np.ndarray, look: Callable[[np.ndarray], list[Find]]) -> list[Find]:
+def _in_parts(picture: np.ndarray, look: Callable[[np.ndarray], list[Find]], most: int = LOOK_PX,
+              overlap: int = LOOK_OVERLAP) -> list[Find]:
     """What `look` finds in the picture's parts, put together."""
     found = []
-    for y, height in parts(picture.shape[0]):
-        for x, width in parts(picture.shape[1]):
+    for y, height in parts(picture.shape[0], most, overlap):
+        for x, width in parts(picture.shape[1], most, overlap):
             part = picture[y:y + height, x:x + width]
             if not part.any():  # outside the field
                 continue
             for f in look(np.ascontiguousarray(part)):
+                a, b, c, d = f.box
+                f.cut = bool((x and a < 2) or (y and b < 2) or (x + width < picture.shape[1] and c > width - 2)
+                             or (y + height < picture.shape[0] and d > height - 2))
                 f.box = f.box + (x, y, x, y)
                 f.outline = None if f.outline is None else f.outline + (x, y)
                 found.append(f)
@@ -375,15 +394,17 @@ def _shared(one, other) -> float:
 
 
 def _once(found: list[Find]) -> list[Find]:
-    """Of finds that lie on each other, the surest."""
+    """Of finds that lie on each other, the surest; one that was seen whole before one that was cut off."""
     out: list[Find] = []
-    for f in sorted(found, key=lambda f: -f.score):
+    for f in sorted(found, key=lambda f: (f.cut, -f.score)):
         a, b, c, d = f.box
         mine = max((c - a) * (d - b), 1e-6)
         for o in out:
             w, h = min(c, o.box[2]) - max(a, o.box[0]), min(d, o.box[3]) - max(b, o.box[1])
             other = (o.box[2] - o.box[0]) * (o.box[3] - o.box[1])
             if w > 0 and h > 0 and w * h > 0.6 * min(mine, other):
+                if f.cut and f.label == o.label:
+                    o.score = max(o.score, f.score)
                 break
         else:
             out.append(f)
@@ -461,6 +482,14 @@ class _Leaves:
             f.score *= min(1.0, (1 + math.exp(-apart / 2)) / (1 + math.exp(-max(speaks_for, -50))))
 
 
+def look_for(yoloe, things: list[str], meaning) -> None:
+    """Tells YOLOE what to find, unless it knows: Ultralytics makes a copy of
+    the whole model each time."""
+    if getattr(yoloe, "told", None) is not meaning:
+        yoloe.set_classes(things, meaning)
+        yoloe.told = meaning
+
+
 class Similar:
     """Finds what looks like the plants that are outlined already.
 
@@ -528,7 +557,8 @@ class Similar:
                     here = sorted({label for label, _ in inside})
                     looker.set_prompts(dict(bboxes=np.array([box for _, box in inside], float),
                                             cls=np.array([here.index(label) for label, _ in inside])))
-                    looker.setup_model(model=model.model, verbose=False)
+                    if looker.model is None:
+                        looker.setup_model(model=model.model, verbose=False)
                     with torch.inference_mode():
                         seen = looker.get_vpe(np.ascontiguousarray(picture[y:y + height, x:x + width])).clone()[0]
                     for label, vector in zip(here, seen):
@@ -568,7 +598,7 @@ class Similar:
 
     def _find(self, picture: np.ndarray, lowest: float) -> list[Find]:
         with _model("yoloe", "yoloe", self._load) as (model, _):
-            model.set_classes(self.labels, self._looks_like)  # somebody else may have looked for other plants meanwhile
+            look_for(model, self.labels, self._looks_like)  # somebody else may have looked for other plants meanwhile
             return _in_parts(picture, lambda part: _finds(model.predict(
                 part, imgsz=FINDER_PX, conf=lowest, verbose=False, retina_masks=True)[0], self.labels))
 
@@ -624,11 +654,16 @@ class Trained:
 _kept: tuple[Path, Similar] | None = None  # what was learned for the last look, for the next one
 
 
-def finder(project: Project, how: str, model_name: str | None = None) -> Similar | Trained:
-    """`how`: "similar" to what is outlined, or "model": one that was trained here."""
+def finder(project: Project, how: str, model_name: str | None = None, wish: Wish | None = None) -> Similar | Trained | Typed:
+    """`how`: "similar" to what is outlined, "model": one that was trained here,
+    or "typed": what somebody wrote (`wish`)."""
     global _kept
     if how == "model":
         return Trained(project, model_name or "")
+    if how == "typed":
+        from app.services.training_typed import Typed
+
+        return Typed(project, wish)
     kept = _kept
     if kept and kept[0] == project.folder and kept[1].still_right(project):
         return kept[1]
@@ -637,11 +672,11 @@ def finder(project: Project, how: str, model_name: str | None = None) -> Similar
     return look
 
 
-def find(project: Project, name: str, look: Similar | Trained, confidence: float) -> list[Shape]:
+def find(project: Project, name: str, look: Similar | Trained | Typed, confidence: float) -> list[Shape]:
     """What `look` finds in one picture, with exact outlines when SAM is there.
     `confidence`: 0 to 1, how sure it must be."""
     finds = [f for f in look(name, confidence) if f.box[2] - f.box[0] >= 2 and f.box[3] - f.box[1] >= 2]
-    if finds and training_models.ready("sam"):
+    if finds and not getattr(look, "exact", False) and training_models.ready("sam"):
         _refine(project, name, finds)
     out = []
     for f in sorted(finds, key=lambda f: -f.score):
@@ -691,9 +726,9 @@ def _refine(project: Project, name: str, finds: list[Find]) -> None:
 # ---------------------------------------------------------------------------
 
 
-def label_all(project: Project, how: str, confidence: float, model_name: str | None = None) -> dict:
+def label_all(project: Project, how: str, confidence: float, model_name: str | None = None, wish: Wish | None = None) -> dict:
     """Looks through every picture that is not finished (the work of a job)."""
-    look = finder(project, how, model_name)
+    look = finder(project, how, model_name, wish)
     training_jobs.next_step()
     there = project.all_labels()
     todo = [p.name for p in project.pictures if not there[p.name].checked]
@@ -708,10 +743,10 @@ def label_all(project: Project, how: str, confidence: float, model_name: str | N
     return {"images": len(todo), "found": found, "with_finds": with_finds}
 
 
-def check_finder(project: Project, how: str, model_name: str | None) -> None:
+def check_finder(project: Project, how: str, model_name: str | None, wish: Wish | None = None) -> None:
     """A TrainingProblem when `label_all` could not begin."""
-    if how == "model":
-        Trained(project, model_name or "")
+    if how != "similar":
+        finder(project, how, model_name, wish)
         return
     training_models.need("yoloe")
     if not Similar._choose(project):

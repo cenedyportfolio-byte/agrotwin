@@ -33,7 +33,7 @@ export interface SurveyImageryLayerProps {
   /** When set, layers drape onto this 3D Tileset (reality mesh) instead of the globe. */
   tileset?: any;
   orthomosaic: RasterAsset | null;
-  /** Training OP's map of enhanced photos, over the orthomosaic (lib/enhancedMaps). Shown when it is given. */
+  /** Training OP's map of enhanced images, over the orthomosaic (lib/enhancedMaps). Shown when it is given. */
   enhancedMap?: RasterAsset | null;
   ndvi: RasterAsset | null;
   ndre: RasterAsset | null;

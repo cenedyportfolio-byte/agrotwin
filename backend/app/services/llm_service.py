@@ -27,7 +27,7 @@ import urllib.request
 
 from app import models
 from app.config import settings
-from app.services import map_places
+from app.services import map_places, training_models
 
 logger = logging.getLogger(__name__)
 
@@ -194,7 +194,8 @@ def _resolve_ollama() -> tuple[str, str] | None:
                     for m in installed:
                         if m.startswith(settings.ollama_model.split(":")[0]):
                             return base, m
-                    return base, installed[0]
+                    # those that look at pictures for Training OP write answers too, but are slower
+                    return base, min(installed, key=lambda m: m in training_models.IN_OLLAMA)
         except Exception:
             continue
     return None

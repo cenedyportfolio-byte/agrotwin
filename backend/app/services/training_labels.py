@@ -17,8 +17,9 @@
   neither does a picture nobody looked at, which would teach a model that there
   are no weeds in it.
 - The JSON files are what counts; the others are written from them. They can be
-  edited in X-AnyLabeling meanwhile ("Change Output Directory": the json folder).
-  What AgroTwin doesn't know in them (circles, attributes) stays as it is.
+  edited in X-AnyLabeling meanwhile (training_xany opens it with them), and
+  `catch_up` brings the other files up to date. What AgroTwin doesn't know in
+  them (circles, attributes, tags) stays as it is.
 - The labels stay when the pictures are deleted, and belong to them again when
   the same are cut again.
 """
@@ -36,6 +37,7 @@ import threading
 import zipfile
 from collections import Counter
 from collections.abc import Iterable
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
@@ -93,6 +95,8 @@ class Labels:
     checked: bool = False  # a person says it is finished
     others: tuple[dict, ...] = ()  # of kinds AgroTwin does not show
     revision: str = ""  # of the file; "" when there is none
+    broken: bool = False  # there is a file, but it can't be read: nothing is written over it
+    more: dict = field(default_factory=dict, compare=False)  # what other programs keep of the whole picture
 
     @property
     def state(self) -> str:
@@ -173,29 +177,32 @@ class Project:
         return self.folder / JSON / f"{name}.json"
 
     def labels(self, name: str) -> Labels:
-        path = self._file(name)
-        try:
-            found = path.stat()
-        except OSError:
-            return Labels()
-        return _read(str(path), found.st_mtime_ns, found.st_size, self.size)
+        return _labels_in(self._file(name), self.size)
+
+    def readable(self, name: str) -> Labels:
+        """The labels for somebody who will change them."""
+        labels = self.labels(name)
+        if labels.broken:
+            raise TrainingProblem(f"The labels of {name} can't be read. Try again. If it stays like that, repair this file or move "
+                                  f"it away: {self._file(name)}")
+        return labels
 
     def all_labels(self) -> dict[str, Labels]:
         """Of every picture, in their order."""
         here = self.folder / JSON
-        there = {entry.name: entry.stat() for entry in os.scandir(here)} if here.is_dir() else {}
-        return {p.name: _read(str(here / f"{p.name}.json"), found.st_mtime_ns, found.st_size, self.size)
-                if (found := there.get(f"{p.name}.json")) else Labels() for p in self.pictures}
+        there = _files(here)
+        return {p.name: _labels_in(here / file, self.size, there[file]) if (file := f"{p.name}.json") in there else Labels()
+                for p in self.pictures}
 
     def save(self, name: str, shapes: Iterable[Shape], checked: bool, revision: str | None = None) -> Labels:
         """Writes the labels of one picture. With `revision`: only if they are
         still the ones that were read then; Changed when they are not."""
         self.picture(name)
         with _lock(self.folder):
-            now = self.labels(name)
+            now = self.readable(name)
             if revision is not None and revision != now.revision:
                 raise Changed
-            return self._write(name, Labels(tuple(self._fit(shapes)), checked, now.others))
+            return self._write(name, Labels(tuple(self._fit(shapes)), checked, now.others, more=now.more))
 
     def _fit(self, shapes: Iterable[Shape]) -> list[Shape]:
         """The shapes inside the picture; what has no area is left out."""
@@ -209,34 +216,41 @@ class Project:
         return out
 
     def _write(self, name: str, labels: Labels) -> Labels:
-        self._begin()
-        path, yolo = self._file(name), self.folder / YOLO / f"{name}.txt"
-        if labels.shapes or labels.checked or labels.others:
+        self.begin()
+        path = self._file(name)
+        if labels.shapes or labels.checked or labels.others or labels.more:
             write_atomic(path, json.dumps(self._as_json(name, labels), indent=1, ensure_ascii=False).encode())
         else:
             path.unlink(missing_ok=True)
         missing = [s.label for s in labels.shapes if s.label not in {c["name"] for c in self.classes()}]
         if missing:
             self._set_classes([*self.classes(), *_new_classes(self.classes(), missing)])
-        if labels.checked:
-            write_atomic(yolo, yolo_lines(labels.shapes, self._numbers(), self.size).encode())
-        else:
-            yolo.unlink(missing_ok=True)
+        self._write_yolo(name, labels)
         _write_coco_later(self)
         return self.labels(name)
+
+    def _write_yolo(self, name: str, labels: Labels) -> None:
+        if labels.broken:
+            return
+        path = self.folder / YOLO / f"{name}.txt"
+        if labels.checked:
+            write_atomic(path, yolo_lines(labels.shapes, self._numbers(), self.size).encode())
+        else:
+            path.unlink(missing_ok=True)
 
     def _as_json(self, name: str, labels: Labels) -> dict:
         folder = next((f for f, i in self.sets if i["options"]["layer"] in RGB and i["options"]["format"] == "jpg"
                        and not i.get("enhanced")), self.sets[0][0])
         form = training_service._info(folder)["options"]["format"]
         return {
-            "version": VERSION, "flags": {}, "checked": labels.checked,
+            "version": VERSION, "flags": {}, "description": "", **labels.more,
+            "checked": labels.checked or labels.more.get("checked", False),
             "shapes": [*map(_shape_json, labels.shapes), *labels.others],
             # from the json folder to the picture, so that X-AnyLabeling finds it
             "imagePath": f"../../{folder.name}/{IMAGES}/{name}.{form}", "imageData": None,
-            "imageHeight": self.size, "imageWidth": self.size, "description": ""}
+            "imageHeight": self.size, "imageWidth": self.size}
 
-    def _begin(self) -> None:
+    def begin(self) -> None:
         """Makes the folder, when this is the first label."""
         if (self.folder / LABELS_INFO).is_file():
             return
@@ -286,13 +300,13 @@ class Project:
             renamed = {c["was"]: name for c, name in zip(wanted, names) if c.get("was")}
             if not set(renamed) <= set(old):
                 raise TrainingProblem("The classes were changed meanwhile. Open the page again.")
-            there = self.all_labels()
+            there = {name: self.readable(name) if labels.broken else labels for name, labels in self.all_labels().items()}
             used = Counter(s.label for labels in there.values() for s in labels.shapes)
             for gone in set(old) - set(renamed):
                 if used[gone]:
                     raise TrainingProblem(f"The class {gone} is in use (labels: {used[gone]:,}). Give these labels another "
                                           "class first, or delete them.")
-            self._begin()
+            self.begin()
             self._set_classes([{"name": name, "color": c["color"].lower()} for c, name in zip(wanted, names)])
             numbers_changed = [renamed.get(name) for name in old] != names[:len(old)]
             for picture, labels in there.items():
@@ -331,7 +345,7 @@ class Project:
         found before. What a person drew stays, and isn't drawn a second time."""
         with _lock(self.folder):
             labels = self.labels(name)
-            if labels.checked:
+            if labels.checked or labels.broken:
                 return 0
             by_hand = [s for s in labels.shapes if not s.ai]
             new = without_doubles(self._fit(shapes), by_hand)
@@ -339,21 +353,33 @@ class Project:
                 self._write(name, replace(labels, shapes=(*by_hand, *new)))
             return len(new)
 
+    def catch_up(self) -> dict[str, Labels]:
+        """All labels. What was changed in another program, which writes only
+        the JSON files, gets into the classes and into the files for YOLO and COCO."""
+        there = self.all_labels()
+        used = dict.fromkeys(s.label for labels in there.values() for s in labels.shapes)
+        known = {c["name"] for c in self.classes()}
+        written = {name: found.st_mtime_ns for name, found in _files(self.folder / YOLO).items()}
+        late = [name for name, labels in there.items() if not labels.broken and (
+            written.get(f"{name}.txt", -1) < int(labels.revision) if labels.checked else f"{name}.txt" in written)]
+        if late or not known.issuperset(used):
+            with _lock(self.folder):
+                classes = self.classes()
+                self._set_classes([*classes, *_new_classes(classes, [name for name in used if name not in {c["name"] for c in classes}])])
+                for name in late:
+                    self._write_yolo(name, self.labels(name))
+            _write_coco_later(self)
+        return there
+
     # ── for the page ──
 
     def overview(self) -> dict:
-        there = self.all_labels()
+        there = self.catch_up()
         used = Counter(s.label for labels in there.values() for s in labels.shapes)
-        classes = self.classes()
-        unknown = [name for name in used if name not in {c["name"] for c in classes}]
-        if unknown:  # somebody labelled in another program
-            with _lock(self.folder):
-                classes = [*self.classes(), *_new_classes(self.classes(), unknown)]
-                self._set_classes(classes)
         return {
             "group": self.group, "folder": str(self.folder), "started": self.folder.is_dir(), "size": self.size,
             "gsd_cm": self.info.get("gsd_cm"), "shown": self.shown(),
-            "classes": [{**c, "shapes": used[c["name"]]} for c in classes],
+            "classes": [{**c, "shapes": used[c["name"]]} for c in self.classes()],
             "counts": self._counts(there),
             "images": [{"name": p.name, "row": p.row, "column": p.column, "x": p.x, "y": p.y,
                         "state": there[p.name].state, "shapes": len(there[p.name].shapes)} for p in self.pictures]}
@@ -414,14 +440,35 @@ def _lock(folder: Path) -> threading.RLock:
 # ---------------------------------------------------------------------------
 
 
+def _files(folder: Path) -> dict[str, os.stat_result]:
+    """What is in a folder now."""
+    found = {}
+    with suppress(FileNotFoundError):  # there is no such folder yet
+        for entry in os.scandir(folder):
+            with suppress(FileNotFoundError):  # a file that is being saved has another name for a moment
+                found[entry.name] = entry.stat()
+    return found
+
+
+def _labels_in(path: Path, picture_px: int, found: os.stat_result | None = None) -> Labels:
+    try:
+        found = found or path.stat()
+        return _read(str(path), found.st_mtime_ns, found.st_size, picture_px)
+    except FileNotFoundError:
+        return Labels()
+    except OSError as exc:  # the disk, or a program that keeps it for itself: it may be over the next time
+        log.warning("training: %s cannot be read: %s", path, exc)
+        return Labels(revision="?", broken=True)
+
+
 @lru_cache(maxsize=20_000)
 def _read(path: str, mtime: int, _size: int, picture_px: int) -> Labels:
     try:
         with open(path, encoding="utf-8") as fh:
             found = from_json(json.load(fh), picture_px)
-    except (OSError, ValueError, LookupError, TypeError, AttributeError) as exc:
+    except (ValueError, LookupError, TypeError, AttributeError) as exc:  # edited by hand, or still being written
         log.warning("training: %s cannot be read: %s", path, exc)
-        found = Labels()
+        found = Labels(broken=True)
     return replace(found, revision=str(mtime))
 
 
@@ -447,9 +494,13 @@ def from_json(said: dict, picture_px: int) -> Labels:
         shapes.append(Shape(str(s["label"]).strip(), "rectangle" if kind == "rectangle" else "polygon", points,
                             bool((s.get("flags") or {}).get("ai")), float(score) if score is not None else None,
                             {**more, **({"flags": flags} if flags else {})}))
-    return Labels(tuple(shapes), said.get("checked") is True, tuple(others))
+    more = {k: v for k, v in said.items() if k not in _KNOWN and v not in ({}, "", None)}
+    if said.get("checked") == "failed":  # X-AnyLabeling: somebody looked at it, and it isn't right yet
+        more["checked"] = "failed"
+    return Labels(tuple(shapes), said.get("checked") is True, tuple(others), more=more)
 
 
+_KNOWN = ("version", "shapes", "checked", "imagePath", "imageData", "imageHeight", "imageWidth")
 _USUAL = (("group_id", None), ("description", ""), ("description", None), ("difficult", False), ("attributes", {}),
           ("kie_linking", []))
 
@@ -615,6 +666,7 @@ def own_files(project: Project) -> list[tuple[str, Path]]:
     """What a ZIP of the labels alone holds: the folder as it is."""
     if not project.folder.is_dir():
         raise TrainingProblem("There are no labels yet.")
+    project.catch_up()
     write_now(project)
     return [(f"{project.folder.name}/{p.relative_to(project.folder).as_posix()}", p)
             for p in sorted(project.folder.rglob("*")) if p.is_file() and not p.name.startswith(".")]
@@ -669,7 +721,7 @@ def bring_in(project: Project, files: list[tuple[str, bytes]], replace_mine: boo
                 kept += 1
                 continue
             fitting = tuple(project._fit(labels.shapes))
-            project._write(name, Labels(fitting, labels.checked, labels.others))
+            project._write(name, replace(labels, shapes=fitting))
             written += 1
             shapes += len(fitting)
     return {"images": written, "kept": kept, "unknown": len(found) - len(known) + strangers, "shapes": shapes}
@@ -778,13 +830,14 @@ def _title(layer: str, method: str | None, scale: int) -> str:
     """What a kind of pictures is called on the page."""
     from app.services.training_upscale import METHODS
 
-    title = "Photo" if layer in RGB else layer.replace("_", " ") if layer in crop_service.LAYERS.values() else layer
-    return f"{title}, {METHODS[method].name} {scale}×" if method in METHODS else title
+    title = "RGB" if layer in RGB else layer.replace("_", " ") if layer in crop_service.LAYERS.values() else layer
+    return f"{title}, {METHODS[method].title} {scale}×" if method in METHODS else title
 
 
 _ABOUT = """These are the labels of the images in the folders next to this one.
-They were made with AgroTwin (Training OP, Annotate). One label fits the photo,
-the enhanced photo, every band and every vegetation index of the same square.
+They were made with AgroTwin (Training OP, Annotate). One label fits all images
+of the same square: the photo, every band, every vegetation index, and what was
+enhanced from them.
 
 json/         one file for each image, as X-AnyLabeling and LabelMe have them.
               To go on labelling in X-AnyLabeling: open the folder "images" of the

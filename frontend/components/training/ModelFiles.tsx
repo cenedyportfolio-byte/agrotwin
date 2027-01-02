@@ -1,12 +1,13 @@
 "use client";
 
+import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Download, Loader2, Trash2, TriangleAlert, X } from "lucide-react";
+import { CheckCircle2, Download, ExternalLink, Loader2, Trash2, TriangleAlert, X } from "lucide-react";
 import { cn } from "cn";
 import { api } from "@/lib/api";
 import { fileSize } from "@/lib/bytes";
 import type { TrainingModelFile } from "@/lib/types";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 
 const MODELS = ["training-models"];
 
@@ -16,6 +17,7 @@ export function useModelFiles() {
     queryKey: MODELS,
     queryFn: api.listTrainingModels,
     refetchInterval: (q) => (q.state.data?.some((m) => m.state === "downloading") ? 700 : false),
+    refetchOnWindowFocus: "always", // somebody may have started Ollama meanwhile, or put SAM 3 into its folder
   });
   const find = (id: TrainingModelFile["id"]) => data?.find((m) => m.id === id);
   return { models: data, error, find, ready: (id: TrainingModelFile["id"]) => find(id)?.state === "ready" && !find(id)?.problem };
@@ -30,9 +32,10 @@ export function ModelButton({ model, size = "sm" }: { model: TrainingModelFile; 
     onSuccess: (now) => qc.setQueryData(MODELS, now),
   });
   const cancel = useMutation({ mutationFn: () => api.cancelTrainingModel(model.id), onSettled: again });
-  const share = model.received_bytes / model.size_bytes;
+  const share = Math.min(1, model.received_bytes / model.size_bytes);
   const failed = model.error ?? download.error?.message;
-  if (model.problem || (model.state === "ready" && !failed)) return null;
+  if (model.problem) return <GetProgram model={model} size={size} />;
+  if (model.steps.length || (model.state === "ready" && !failed)) return null;
   return (
     <div className="space-y-1">
       {model.state === "downloading" ? (
@@ -60,6 +63,17 @@ export function ModelButton({ model, size = "sm" }: { model: TrainingModelFile; 
   );
 }
 
+/** The way to the program a model runs in, when that is what is missing. */
+function GetProgram({ model, size }: { model: TrainingModelFile; size: "sm" | "xs" }) {
+  return (
+    model.get && (
+      <a href={model.get} target="_blank" rel="noreferrer" className={cn(buttonVariants({ variant: "outline", size }))}>
+        <ExternalLink /> Get Ollama
+      </a>
+    )
+  );
+}
+
 /** Where a model is needed and isn't there: says so, with the button to fetch it. */
 export function NeedsModel({
   id,
@@ -78,14 +92,21 @@ export function NeedsModel({
     <div className={cn("space-y-2 rounded-lg border border-border bg-surface-2 p-3 text-sm", className)}>
       <p className="text-muted-foreground">{model.problem ?? children}</p>
       <ModelButton model={model} />
+      {!model.problem && model.steps.length > 0 && (
+        <Link href="/training/models" className={cn(buttonVariants({ variant: "outline", size: "sm" }))}>
+          How you get {model.name}
+        </Link>
+      )}
     </div>
   );
 }
 
 const USES: { use: TrainingModelFile["use"]; title: string; text: string }[] = [
-  { use: "enhance", title: "Enhance images", text: "Makes the cut photos larger and clearer." },
+  { use: "enhance", title: "Enhance images", text: "Makes the cut images larger and clearer." },
   { use: "label", title: "Help with labelling", text: "Draws outlines, and looks for more of the same weeds." },
+  { use: "words", title: "Find what you type", text: "You type “find weeds”, and the AI marks them. One of these is enough." },
   { use: "train", title: "Train your own model", text: "What your model starts from before it learns your weeds." },
+  { use: "program", title: "Label in another program", text: "Opens your images and labels from the page Annotate." },
 ];
 
 /** All of them, by what they are for. */
@@ -120,13 +141,17 @@ function ModelCard({ model }: { model: TrainingModelFile }) {
     onSettled: () => qc.invalidateQueries({ queryKey: MODELS }),
   });
   const there = model.state === "ready" || model.state === "damaged";
+  const sure = model.steps.length
+    ? `Delete the file of ${model.name}? You would have to get it again by hand.`
+    : `Delete ${model.name} from this computer? You can download it again.`;
   return (
     <div className="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
       <div className="flex items-start justify-between gap-3">
         <div>
           <h3 className="font-medium">{model.name}</h3>
           <p className="text-xs text-muted-foreground">
-            {fileSize(model.size_bytes)} · {model.licence}
+            {model.size_bytes > 0 && `${fileSize(model.size_bytes)} · `}
+            {model.licence}
           </p>
         </div>
         {model.state === "ready" && !model.problem && (
@@ -144,14 +169,27 @@ function ModelCard({ model }: { model: TrainingModelFile }) {
       {model.state === "damaged" && (
         <p className="text-sm text-problem">The file is damaged, or another version. Delete it, then download it again.</p>
       )}
+      {model.steps.length > 0 && model.state !== "ready" && (
+        <ol className="list-decimal space-y-1 pl-5 text-sm">
+          {model.steps.map((step) => (
+            <li key={step}>{step}</li>
+          ))}
+        </ol>
+      )}
+      {model.folder && model.state !== "ready" && <p className="text-xs break-all">Folder: {model.folder}</p>}
       <div className="mt-auto flex flex-wrap items-center gap-2">
         {model.state !== "damaged" && <ModelButton model={model} />}
+        {model.steps.length > 0 && model.state !== "ready" && (
+          <a href={model.url} target="_blank" rel="noreferrer" className={cn(buttonVariants({ variant: "outline", size: "sm" }))}>
+            <ExternalLink /> Open the page of {model.name}
+          </a>
+        )}
         {there && (
           <Button
             variant="outline"
             size="sm"
             disabled={remove.isPending}
-            onClick={() => window.confirm(`Delete the file of ${model.name}? You can download it again.`) && remove.mutate()}
+            onClick={() => window.confirm(sure) && remove.mutate()}
           >
             <Trash2 /> Delete
           </Button>

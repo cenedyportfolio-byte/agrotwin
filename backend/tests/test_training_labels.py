@@ -5,6 +5,7 @@
 - nobody's work is lost when two people, or a person and the AI, save at once
 - labels from X-AnyLabeling, LabelMe, YOLO and COCO are read, and what AgroTwin
   doesn't know in them stays
+- a label file that can't be read is left as it is
 - the pictures a model is tested on are whole patches of the field
 
 Run (from backend/):  python -m tests.test_training_labels
@@ -12,9 +13,11 @@ Run (from backend/):  python -m tests.test_training_labels
 
 import io
 import json
+import os
 import zipfile
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 from tests.training_field import SIDE, WEEDS, cut, orthophoto, raises, weeds_in  # first: it sets AgroTwin's folder
 
@@ -105,9 +108,53 @@ def test_other_programs(project: Project):
     found = training_labels.from_json({"imageWidth": SIDE * 2, "shapes": [
         {"label": "weed", "points": [[20, 40], [100, 120]], "shape_type": "rectangle"}]}, SIDE)
     assert found.shapes == (Shape("weed", "rectangle", ((10, 20), (50, 20), (50, 60), (10, 60))),)
-    # a file somebody damaged is no reason to stop
-    (project.folder / "json" / f"{name}.json").write_text("{not json")
-    assert project.labels(name).shapes == () and project.overview()["images"][4]["state"] == "open"
+    (project.folder / "json" / f"{name}.json").unlink()
+    project.save(name, [], False)
+
+
+def test_unreadable(project: Project):
+    """A label file that can't be read is no reason to stop. But it is not taken
+    for an image without labels: nothing is written over what may be in it."""
+    name = project.pictures[4].name
+    project.save(name, [SQUARE], True)
+    path, yolo = project.folder / "json" / f"{name}.json", project.folder / "yolo" / f"{name}.txt"
+    good, lines = path.read_text(), yolo.read_text()
+    weed = {"name": "weed", "color": "#ff2bd6", "was": "weed"}
+
+    def left_alone():
+        before, labels = path.read_bytes(), project.labels(name)
+        assert labels.broken and labels.shapes == () and project.overview()["images"][4]["state"] == "open"
+        assert str(path) in raises(TrainingProblem, project.save, name, [SQUARE], True)
+        assert str(path) in raises(TrainingProblem, project.save, name, [], False, labels.revision)
+        assert str(path) in raises(TrainingProblem, project.set_classes, [{"name": "soybean", "color": "#00e5ff", "was": None}, weed])
+        assert project.add_ai(name, [SQUARE]) == 0 and project.finish([name]) == 0 and project.drop_ai() == 0
+        assert path.read_bytes() == before and yolo.read_text() == lines
+
+    path.write_text(good[:60])  # another program is writing it, or somebody damaged it
+    left_alone()
+    path.write_text(good)
+    assert project.labels(name).shapes == (SQUARE,) and project.overview()["images"][4]["state"] == "done"
+
+    def refused(file, *args, **more):
+        if Path(file) == path:
+            raise PermissionError("another program has it open")
+        return open(file, *args, **more)
+
+    training_labels._read.cache_clear()
+    training_labels.open = refused  # this is found before Python's own
+    try:
+        left_alone()
+    finally:
+        del training_labels.open
+    assert project.labels(name).shapes == (SQUARE,)  # that it failed is not remembered
+
+    # a file that is being saved has another name for a moment, which is gone when its time is asked for
+    listed = os.scandir
+    os.scandir = lambda folder: [*listed(folder), SimpleNamespace(name=".x.txt.ab12", stat=lambda: Path(folder, "gone").stat())]
+    try:
+        assert project.overview()["images"][4]["state"] == "done"
+    finally:
+        os.scandir = listed
     project.save(name, [], False)
 
 
@@ -169,7 +216,7 @@ def test_every_map(project: Project):
     training_enhance.make(project.root, project.group, "bicubic", 2)
     project = Project(project.root, project.group)
     assert [(s["title"], s["scale"], s["format"]) for s in project.shown()] == [
-        ("Photo", 1, "jpg"), ("Photo, Bicubic 2×", 2, "jpg"), ("NIR", 1, "jpg")]
+        ("RGB", 1, "jpg"), ("RGB, Normal enlarging 2×", 2, "jpg"), ("NIR", 1, "jpg")]
     count = label_all(project)
     assert count >= len(WEEDS)
     for name, *shape in project.on_map()["shapes"]:  # each lies on a weed of the map
@@ -304,6 +351,7 @@ def main():
     test_one_picture(project)
     test_two_at_once(project)
     test_other_programs(project)
+    test_unreadable(project)
     test_classes(project)
     test_with_ai(project)
     project = test_every_map(project)

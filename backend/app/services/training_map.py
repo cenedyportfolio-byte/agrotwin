@@ -1,6 +1,6 @@
 """Training OP's maps, as tiles that are drawn when somebody looks at them: the
-orthophoto pictures were cut from, and the larger map the enhanced ones were
-put together to (training_enhance).
+ones pictures were cut from - the orthophoto, its bands and indices - and the
+larger maps the enhanced pictures were put together to (training_enhance).
 
 Two kinds of tiles:
 - `tile`, for the page "Map": in the orthophoto's own pixels, so the pictures
@@ -20,7 +20,6 @@ from __future__ import annotations
 import hashlib
 import io
 import math
-import os
 import threading
 import uuid
 from functools import lru_cache
@@ -30,6 +29,7 @@ import numpy as np
 
 from app.config import settings
 from app.services import tile_service
+from app.services.storage_service import move
 from app.services.training_service import (
     RGB,
     STITCHED,
@@ -40,6 +40,7 @@ from app.services.training_service import (
     _info,
     folders,
     group_of,
+    layer_place,
     where_seen,
 )
 
@@ -59,39 +60,54 @@ def stitched(folder: Path) -> Path | None:
 
 
 def maps(source: Source, group: str) -> list[dict]:
-    """The maps of this group's ground: the orthophoto its pictures were cut
-    from, and the larger ones put together from enhanced pictures. Each with
-    where it lies in the orthophoto's pixels."""
+    """The maps of this group's ground: those its pictures were cut from, the
+    one that gave the pixels first, and the larger ones put together from
+    enhanced pictures. Each with where it lies in the orthophoto's pixels."""
+    sets = [(folder, info) for folder in folders(source.root) if (info := _info(folder)) and group_of(folder, info) == group]
+    cut = list(dict.fromkeys((info["options"]["kind"], info["options"]["layer"]) for _, info in sets if not info.get("enhanced")))
+    # black and white as in the group's pictures, so that a map and its enhanced one can be compared
+    levels = {info["options"]["layer"]: tuple(info["black_white"])
+              for _, info in sorted(sets, key=lambda s: not s[1].get("enhanced")) if info.get("black_white")}
+    out: list[dict] = []
+    if cut:
+        kind, layer = cut[0]
+        grid = next((name for name in RGB if (kind, name) in source.maps), layer)
+        if layer != grid and _grid_layer(source, kind, layer) != grid:
+            grid = layer
+        found = [_as_it_is(source, kind, name, grid, levels.get(name)) for name in dict.fromkeys((grid, *(name for _, name in cut)))]
+        out = sorted(filter(None, found), key=lambda m: (m["id"] != ORTHOPHOTO, layer_place(m["layer"])))
+    for folder, info in sets:
+        enhanced, path, place = info.get("enhanced"), stitched(folder), info.get("stitched") or {}
+        if enhanced and path is not None:
+            out.append({"id": folder.name, "layer": info["options"]["layer"], "path": path, "method": enhanced["method"],
+                        "scale": enhanced["scale"], "left": place["x"], "top": place["y"],
+                        "width": place["width"] / enhanced["scale"], "height": place["height"] / enhanced["scale"],
+                        "gsd_cm": info.get("gsd_cm"), "version": version(path), "size_bytes": place["size_bytes"]})
+    return [*(m for m in out if not m["method"]),
+            *sorted((m for m in out if m["method"]), key=lambda m: (layer_place(m["layer"]), m["id"]))]
+
+
+def _as_it_is(source: Source, kind: str, layer: str, grid: str, levels: tuple[float, float] | None) -> dict | None:
+    """A map the pictures were cut from, in its own pixels; None when it was
+    deleted since, or doesn't lie straight on the one that gave the pixels.
+    `levels`: the values that are black and white."""
     import rasterio
     from rasterio.errors import RasterioError
 
-    out: list[dict] = []
-    for folder in folders(source.root):
-        info = _info(folder)
-        if not info or group_of(folder, info) != group:
-            continue
-        options, enhanced = info["options"], info.get("enhanced")
-        if enhanced:
-            path, place = stitched(folder), info.get("stitched") or {}
-            if path is not None:
-                out.append({"id": folder.name, "path": path, "method": enhanced["method"], "scale": enhanced["scale"],
-                            "left": place["x"], "top": place["y"], "width": place["width"] // enhanced["scale"],
-                            "height": place["height"] // enhanced["scale"], "gsd_cm": info.get("gsd_cm"),
-                            "version": version(path), "size_bytes": place["size_bytes"]})
-        elif not any(m["id"] == ORTHOPHOTO for m in out):
-            kind = options["kind"]
-            layer = next((name for name in RGB if (kind, name) in source.maps), options["layer"])
-            if options["layer"] != layer and _grid_layer(source, kind, options["layer"]) != layer:
-                layer = options["layer"]
-            path = source.maps.get((kind, layer))
-            try:
-                with rasterio.open(path) as src:
-                    size, gsd = (src.width, src.height), _gsd_cm(src)
-            except (RasterioError, TypeError):  # the map was deleted since
-                continue
-            out.append({"id": ORTHOPHOTO, "path": path, "method": None, "scale": 1, "left": 0, "top": 0, "width": size[0],
-                        "height": size[1], "gsd_cm": gsd, "version": version(path), "size_bytes": path.stat().st_size})
-    return sorted(out, key=lambda m: (m["id"] != ORTHOPHOTO, m["id"]))
+    path = source.maps.get((kind, layer))
+    about = {"id": ORTHOPHOTO, "layer": layer, "path": path, "method": None, "scale": 1, "left": 0, "top": 0, "levels": levels}
+    try:
+        with rasterio.open(path) as src:
+            if layer != grid:
+                with rasterio.open(source.maps[kind, grid]) as first:
+                    on_it = ~first.transform * src.transform
+                    if src.crs != first.crs or max(abs(on_it.b), abs(on_it.d), abs(on_it.a - on_it.e)) > 1e-3 * on_it.a:
+                        return None
+                about |= {"id": f"{ORTHOPHOTO} {layer}", "scale": 1 / on_it.a, "left": on_it.c, "top": on_it.f}
+            return {**about, "width": src.width / about["scale"], "height": src.height / about["scale"], "gsd_cm": _gsd_cm(src),
+                    "version": "-".join([version(path), *(f"{v:g}" for v in levels or ())]), "size_bytes": path.stat().st_size}
+    except (RasterioError, TypeError, LookupError, OSError):
+        return None
 
 
 def version(path: Path) -> str:
@@ -105,9 +121,11 @@ def version(path: Path) -> str:
 # ---------------------------------------------------------------------------
 
 
-def tile(path: Path, zoom: int, column: int, row: int, scale: int = 1, left: int = 0, top: int = 0) -> bytes:
+def tile(path: Path, zoom: int, column: int, row: int, scale: float = 1, left: float = 0, top: float = 0,
+         levels: tuple[float, float] | None = None) -> bytes:
     """A tile (WebP). `scale`, `left`, `top`: where the map in `path` lies: it
-    has `scale` times the orthophoto's pixels, from its pixel (left, top) on."""
+    has `scale` times the orthophoto's pixels, from its pixel (left, top) on.
+    `levels`: the values of a band or an index that are black and white."""
     import rasterio
 
     side = TILE * 2.0**zoom  # of the ground it shows, in the orthophoto's pixels
@@ -119,11 +137,11 @@ def tile(path: Path, zoom: int, column: int, row: int, scale: int = 1, left: int
         small = _reduced(path)
         with rasterio.open(small) as src:
             fx, fy = src.width / width, src.height / height
-        return _encoded(_part(small, x * fx, y * fy, side * fx, side * fy))
-    return _encoded(_part(path, x, y, side, side))
+        return _encoded(_part(small, x * fx, y * fy, side * fx, side * fy, levels))
+    return _encoded(_part(path, x, y, side, side, levels))
 
 
-def _part(path: Path, x: float, y: float, width: float, height: float) -> np.ndarray:
+def _part(path: Path, x: float, y: float, width: float, height: float, levels: tuple[float, float] | None) -> np.ndarray:
     """A part of a map as a picture of TILE x TILE pixels, RGBA; transparent where there is nothing."""
     import rasterio
     from rasterio.enums import Resampling
@@ -143,7 +161,7 @@ def _part(path: Path, x: float, y: float, width: float, height: float) -> np.nda
         seen = _seen(src, data, window)
         colours = data[:3] if _colours(src) == 3 else np.repeat(data[:1], 3, axis=0)
         if data.dtype != np.uint8:
-            low, high = _range(str(path), path.stat().st_mtime_ns)
+            low, high = levels or _range(str(path), path.stat().st_mtime_ns)
             colours = np.clip((np.nan_to_num(colours.astype(np.float32), nan=low) - low) / (high - low) * 255, 0, 255)
         out[c:d, a:b, :3], out[c:d, a:b, 3] = np.moveaxis(colours, 0, -1), np.where(seen, 255, 0)
     return out
@@ -205,7 +223,7 @@ def _reduced(path: Path) -> Path:
                 dst.write_mask(seen)
             with rasterio.Env(GDAL_TIFF_INTERNAL_MASK=True), rasterio.open(part, "r+") as dst:
                 dst.build_overviews([2, 4, 8, 16], Resampling.average)
-            os.replace(part, made)
+            move(part, made)
         finally:
             part.unlink(missing_ok=True)
     return made
@@ -247,5 +265,7 @@ def web_tile(path: Path, zoom: int, column: int, row: int) -> bytes:
             src, crs="EPSG:3857", transform=from_origin(west, north, side / WEB_TILE, side / WEB_TILE), width=WEB_TILE,
             height=WEB_TILE, resampling=Resampling.bilinear, add_alpha=True) as vrt:
         data = vrt.read()
+    if len(data) == 2:  # grey: a band or an index
+        data = data[[0, 0, 0, 1]]
     data[:3, data[3] == 0] = 0
     return _encoded(np.moveaxis(data, 0, -1))

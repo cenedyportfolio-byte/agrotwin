@@ -5,7 +5,9 @@ with the way that needs no AI model ("bicubic"):
 - put together they are the same as the whole orthophoto made larger in one go:
   no line where two pictures meet, nothing off its place
 - an empty part of the field stays empty
-- only photos are enhanced, never a band or an index
+- bands and indices keep what was measured: the pixels made of one have its value
+  as their mean; and they stay on the photos' ground, in number, size and place
+- a network that paints is never used on them
 - a job that is stopped leaves nothing behind
 - the tiles for the page and for the field's map show the right ground
 
@@ -53,7 +55,7 @@ def test_make(source, project) -> Project:
     whole = draw()
     before = sums(source.root)
     done = training_enhance.make(source.root, project.group, "bicubic", 2)
-    assert done == {"name": "North_RGB_Bicubic_x2", "images": len(project.pictures)}
+    assert done == {"name": "North_RGB_Bicubic_x2", "sets": 1, "images": len(project.pictures)}
     assert {k: v for k, v in sums(source.root).items() if not k.startswith(done["name"])} == before
     folder = source.root / done["name"]
     about = training_service._info(folder)
@@ -113,13 +115,130 @@ def test_compare(source, project):
         training_jobs.flight_on_gpu = real
 
 
-def test_only_photos():
-    """A band on its own can't be enhanced: it holds measurements."""
+def halved(a: np.ndarray, scale: int = 2) -> np.ndarray:
+    return a.reshape(a.shape[0] // scale, scale, a.shape[1] // scale, scale).mean(axis=(1, 3))
+
+
+def values_in(path: Path) -> tuple[np.ndarray, np.ndarray, dict]:
+    with rasterio.open(path) as src:
+        data = src.read()
+        return data[0].astype(float), training_service.where_seen(src, data)[0], src.profile | {"about": src.descriptions, "scales": src.scales}
+
+
+def test_bands(source, project):
+    """NIR, as pictures and with its values, next to the photos that are enhanced already."""
+    before = sums(source.root)
+    done = training_enhance.make(source.root, project.group, "bicubic", 2, wanted=["", "NIR"], values=True)
+    assert done == {"name": "North_NIR_Bicubic_x2", "sets": 2, "images": len(project.pictures)}  # the photos are there
+    assert {k: v for k, v in sums(source.root).items() if not k.startswith("North_NIR_Bicubic") and "TIF_Bic" not in k} == before
+    rgb, nir, tif = (source.root / f"North_{name}_Bicubic_x2" for name in ("RGB", "NIR", "NIR_TIF"))
+    (photos, _), *others = [((f / "tiles.csv").read_text().replace(".tif", ".jpg"), f) for f in (rgb, nir, tif)]
+    assert all(table == photos for table, _ in others)  # as many, the same names, places and ground
+    about, cut_ = training_service._info(nir), training_service._info(source.root / "North_NIR")
+    assert about["black_white"] == cut_["black_white"] and about["gsd_cm"] == 1 and about["options"]["layer"] == "NIR"
+    assert training_service._info(tif)["black_white"] is None and training_service._info(tif)["stitched"] is None
+    assert not (tif / "stitched.tif").exists()
+    low, high = about["black_white"]
+    for p in project.pictures:
+        measured, there, old = values_in(source.root / "North_NIR_TIF" / "images" / f"{p.name}.tif")
+        large, seen, new = values_in(tif / "images" / f"{p.name}.tif")
+        assert large.shape == (SIDE * 2, SIDE * 2) and (new["dtype"], new["crs"]) == (old["dtype"], old["crs"])
+        assert new["transform"].almost_equals(old["transform"] * rasterio.Affine.scale(0.5))
+        assert (halved(seen.astype(float))[there] == 1).mean() > 0.97 and not seen[~np.kron(there, np.ones((2, 2), bool))].any()
+        whole = halved(seen.astype(float)) == 1
+        assert np.abs(halved(np.nan_to_num(large)) - measured)[whole].max() < 1e-4  # nothing measured has changed
+        picture = np.asarray(Image.open(nir / "images" / f"{p.name}.jpg"))
+        assert picture.ndim == 2 and np.abs(picture - np.clip((large - low) / (high - low), 0, 1) * 255)[seen].mean() < 2
+        assert picture[~seen].max(initial=0) < 25
+    with rasterio.open(nir / "stitched.tif") as src:
+        assert (src.count, src.width, src.height, src.crs.to_string()) == (1, WIDTH * 2, HIGH * 2, UTM) and src.overviews(1)
+        picture, seen = src.read(1).astype(float), src.dataset_mask() > 0
+    with rasterio.open(rgb / "stitched.tif") as src:
+        assert ((src.dataset_mask() > 0) != seen).mean() < 0.004  # the same field line, but for the edge of larger pixels
+    step = np.abs(np.diff(picture, axis=1))[:, SIDE * 2 - 1::SIDE * 2]
+    inside = (seen[:, 1:] & seen[:, :-1])[:, SIDE * 2 - 1::SIDE * 2]
+    assert step[inside].mean() < 1.3 * np.abs(np.diff(picture, axis=1))[seen[:, 1:] & seen[:, :-1]].mean()  # no line between pictures
+
+    shown = {(s["layer"], s["scale"], s["format"]) for s in Project(source.root, project.group).shown()}
+    assert shown == {("", 1, "jpg"), ("", 2, "jpg"), ("NIR", 1, "jpg"), ("NIR", 2, "jpg")}
+    assert "North_RGB_Bicubic_x2 is there already" in raises(
+        TrainingProblem, training_enhance.check, source.root, project.group, "bicubic", 2, ["", "NIR"], True)
+    assert "only for photos" in raises(TrainingProblem, training_enhance.check, source.root, project.group, "realesrgan", 2, ["NIR"])
+    assert "no NDVI images" in raises(TrainingProblem, training_enhance.check, source.root, project.group, "bicubic", 2, ["NDVI"])
+    assert "Choose what" in raises(TrainingProblem, training_enhance.check, source.root, project.group, "bicubic", 2, [])
+
+    part = opened(training_enhance.compare(training_enhance.source_of(source.root, project.group, "NIR"), project.pictures[2].name,
+                                           "bicubic", 2, 20, 30, 128))
+    made = np.asarray(Image.open(nir / "images" / f"{project.pictures[2].name}.jpg").convert("RGB"))[60:316, 40:296]
+    assert part.shape == (256, 256, 3) and off(part, made, np.ones((256, 256), bool)) < 4
+    assert "only for photos" in raises(TrainingProblem, training_enhance.compare, source.root / "North_NIR_TIF", project.pictures[2].name,
+                                       "realesrgan", 2, 0, 0, 128)
+
+
+def test_bands_on_the_map(source, project):
+    """NIR as it is and enhanced lie on the photos, also zoomed out and on the globe."""
+    found = {m["id"]: m for m in training_map.maps(source, project.group)}
+    assert list(found) == ["orthophoto", "orthophoto NIR", "North_RGB_Bicubic_x2", "North_NIR_Bicubic_x2"]
+    plain, large = found["orthophoto NIR"], found["North_NIR_Bicubic_x2"]
+    assert (plain["scale"], plain["left"], plain["top"], plain["width"], plain["height"], plain["layer"]) == (0.5, 0, 0, WIDTH, HIGH, "NIR")
+    assert plain["levels"] == tuple(training_service._info(source.root / "North_NIR")["black_white"]) and found["orthophoto"]["levels"] is None
+    for at in ((0, 1, 0), (1, 0, 0), (2, 0, 0)):
+        one, other = (opened(training_map.tile(m["path"], *at, m["scale"], m["left"], m["top"], m.get("levels")), "RGBA") for m in (plain, large))
+        both = (one[..., 3] > 0) & (other[..., 3] > 0)
+        assert both.mean() > 0.1 and ((one[..., 3] > 0) != (other[..., 3] > 0)).mean() < 0.01
+        assert np.corrcoef(one[..., 0][both], other[..., 0][both])[0, 1] > 0.9
+        assert abs(one[..., 0][both].mean() - other[..., 0][both].mean()) < 3  # as bright
+        assert all(np.abs(t[..., 0].astype(int) - t[..., 2]).max() <= 2 for t in (one, other))  # grey (but for the compression)
+    meta, (x, y, _) = training_map.web_meta(large["path"]), WEEDS[3]
+    (lon,), (lat,) = transform(UTM, "EPSG:4326", [EAST + x * GSD], [NORTH - y * GSD])
+    n = 2 ** meta["maxzoom"]
+    column, row = (lon + 180) / 360 * n, (1 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2 * n
+    picture = opened(training_map.web_tile(large["path"], meta["maxzoom"], int(column), int(row)), "RGBA")
+    assert picture.shape[2] == 4 and np.abs(picture[..., 0].astype(int) - picture[..., 2]).max() <= 2
+    at = int(row % 1 * picture.shape[0]), int(column % 1 * picture.shape[1])
+    assert picture[at][3] == 255 and picture[at][0] < np.median(picture[..., 0][picture[..., 3] > 0])  # the weed is dark there too
+
+
+def test_bands_alone():
+    """Without photos, of whole numbers with a value for "empty", and from pictures alone."""
+    import json
+
     source = orthophoto("Bands")
-    for made in training_service.make(source, Options(kind="added", layer="NIR", area="full", tile_px=SIDE, format="both")):
-        assert "NIR" in made
-    assert training_enhance.photos(source.root, "Bands") is None
-    assert "Only colour photos" in raises(TrainingProblem, training_enhance.check, source.root, "Bands", "bicubic", 2)
+    nir = next(path for (_, layer), path in source.maps.items() if layer == "NIR")
+    with rasterio.open(nir) as src:
+        about, values = src.profile, src.read(1)
+    about.update(dtype="uint16", nodata=0)
+    with rasterio.open(nir, "w", **about) as dst:
+        dst.write((values * 40_000 + 5).round().astype(np.uint16) * (values > 0), 1)
+        dst.set_band_description(1, "nir relative reflectance")
+        dst.scales = (2.5e-5,)
+    training_service._overview.cache_clear()
+    training_service.make(source, Options(kind="added", layer="NIR", area="full", tile_px=SIDE, format="tif"))
+    (only,) = training_service.sets(source.root)
+    assert training_enhance.photos(source.root, only["group"]) is None and training_enhance.layers(source.root, only["group"]) == ["NIR"]
+    done = training_enhance.make(source.root, only["group"], "bicubic", 4, values=True)
+    assert done["name"] == "Bands_NIR_Bicubic_x4" and done["sets"] == 2
+    low, high = training_service._info(source.root / done["name"])["black_white"]
+    assert abs(low - np.percentile(values[values > 0] * 40_000, 0.5)) < 400 and abs(high - np.percentile(values[values > 0] * 40_000, 99.5)) < 400
+    file = next((source.root / "Bands_NIR_TIF" / "images").iterdir())
+    measured, there, old = values_in(file)
+    large, seen, new = values_in(source.root / "Bands_NIR_TIF_Bicubic_x4" / "images" / file.name)
+    assert (new["dtype"], new["nodata"], new["about"], new["scales"]) == ("uint16", 0, ("nir relative reflectance",), (2.5e-5,))
+    whole = halved(seen.astype(float), 4) == 1
+    assert whole.sum() > 1000 and np.abs(halved(large, 4) - measured)[whole].max() <= 0.5 and (large[~seen] == 0).all()
+
+    source = orthophoto("Greys")
+    training_service.make(source, Options(kind="added", layer="NIR", area="full", tile_px=SIDE, format="png"))
+    (only,) = training_service.sets(source.root)
+    done = training_enhance.make(source.root, only["group"], "bicubic", 2, form="png", values=True)
+    assert (done["name"], done["sets"]) == ("Greys_NIR_PNG_Bicubic_x2", 1)  # there are no measurements to keep but the greys
+    name = next((source.root / "Greys_NIR_PNG" / "images").iterdir()).name
+    one, two = (np.asarray(Image.open(source.root / folder / "images" / name)).astype(float) for folder in ("Greys_NIR_PNG", done["name"]))
+    whole = halved((two > 0).astype(float)) == 1
+    clipped = halved(((two == 255) | (two == 0)).astype(float)) > 0  # a picture can't be brighter than white
+    assert np.abs(halved(two) - one)[whole & ~clipped].max() <= 0.5
+    assert json.loads((source.root / done["name"] / "dataset.json").read_text())["black_white"] == \
+        json.loads((source.root / "Greys_NIR_PNG" / "dataset.json").read_text())["black_white"]
 
 
 def test_stopped(source, project):
@@ -145,7 +264,7 @@ def test_stopped(source, project):
 
 def test_map(source, project):
     whole = draw()
-    first, second = training_map.maps(source, project.group)
+    first, second = (m for m in training_map.maps(source, project.group) if m["layer"] == "")
     assert (first["id"], first["width"], first["height"], first["scale"]) == ("orthophoto", WIDTH, HIGH, 1)
     assert (second["id"], second["width"], second["height"], second["scale"], second["left"], second["top"]) == (
         "North_RGB_Bicubic_x2", WIDTH, HIGH, 2, 0, 0)
@@ -204,15 +323,18 @@ def test_deleted(source, project):
     for folder, info in project.sets:
         if not info.get("enhanced"):
             training_service.delete(folder)
-    (left,) = training_service.sets(source.root)
-    assert left["enhanced"] and training_map.stitched(source.root / left["name"])
+    left = {s["name"]: s["enhanced"] for s in training_service.sets(source.root)}
+    assert set(left) == {f"North_{name}_Bicubic_x2" for name in ("RGB", "NIR", "NIR_TIF")} and all(left.values())
+    assert [m["id"] for m in training_map.maps(source, project.group)] == ["North_RGB_Bicubic_x2", "North_NIR_Bicubic_x2"]
 
 
 def main():
     source = orthophoto("North")
     project = test_make(source, cut(source))
     test_compare(source, project)
-    test_only_photos()
+    test_bands(source, project)
+    test_bands_on_the_map(source, project)
+    test_bands_alone()
     test_stopped(source, project)
     test_map(source, project)
     test_without_coordinates()

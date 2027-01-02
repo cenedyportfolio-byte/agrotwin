@@ -1,13 +1,14 @@
 "use client";
 
-import { useRef, useState } from "react";
-import { useMutation } from "@tanstack/react-query";
-import { ChevronDown, FileArchive, FileUp, Loader2 } from "lucide-react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AppWindow, ChevronDown, FileArchive, FileUp, Loader2 } from "lucide-react";
 import { cn } from "cn";
 import { api } from "@/lib/api";
 import type { LabelsOverview, TrainingImagesId } from "@/lib/types";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { NeedsModel, useModelFiles } from "../ModelFiles";
 import { many } from "../states";
 import { SELECT } from "../styles";
 
@@ -19,6 +20,67 @@ function More({ title, open, children }: { title: string; open?: boolean; childr
       </summary>
       <div className="mt-2 space-y-2 pl-5">{children}</div>
     </details>
+  );
+}
+
+const WATCHED_MS = 60_000; // after the start: its window comes after some seconds, and so does the end of one that can't show it
+
+/** The images and labels in X-AnyLabeling: both work on the same files. */
+function OtherProgram({ images, folder, onChanged }: { images: TrainingImagesId; folder: string; onChanged: () => void }) {
+  const { ready } = useModelFiles();
+  const client = useQueryClient();
+  const start = useMutation({
+    mutationFn: () => api.openLabelProgram(images),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["training-label-program"] }),
+  });
+  const { data, error } = useQuery({
+    queryKey: ["training-label-program", images.where, images.source_id, images.group, ready("xanylabeling")],
+    queryFn: () => api.getLabelProgram(images),
+    refetchInterval: ({ state }) =>
+      start.isSuccess && !state.data?.ended && Date.now() - start.submittedAt < WATCHED_MS ? 3000 : false,
+  });
+  // somebody comes back from its window: what was changed there is read again
+  const comeBack = useEffectEvent(() => {
+    if (data?.here && !data.missing) onChanged();
+  });
+  useEffect(() => {
+    const back = () => comeBack();
+    window.addEventListener("focus", back);
+    return () => window.removeEventListener("focus", back);
+  }, []);
+  return (
+    <>
+      <p className="text-xs text-muted-foreground">
+        A program of its own, with more tools for labelling. It opens these images with their labels. What you change there is
+        here as well, and the other way round.
+      </p>
+      {data?.here && data.missing ? (
+        <NeedsModel id="xanylabeling">X-AnyLabeling is not on this computer yet.</NeedsModel>
+      ) : data?.here && data.problem ? (
+        <p className="text-xs text-muted-foreground">{data.problem}</p>
+      ) : data?.here ? (
+        <Button variant="outline" size="sm" disabled={start.isPending} onClick={() => start.mutate()}>
+          {start.isPending ? <Loader2 className="animate-spin" /> : <AppWindow />} Open in X-AnyLabeling
+        </Button>
+      ) : data ? (
+        <p className="text-xs text-muted-foreground">
+          It opens on the computer AgroTwin runs on, so the button for it is only on the page that is open there. On this
+          computer you can download the images and the labels, and open them in your own X-AnyLabeling.
+        </p>
+      ) : null}
+      {start.isPending && <p className="text-xs text-muted-foreground">Starting it. The first time takes a minute or two.</p>}
+      {start.isSuccess && !data?.ended && (
+        <p className="text-xs">It opens in a window of its own. Close the image here while you change its labels there.</p>
+      )}
+      {(error ?? start.error) ? (
+        <p className="text-xs text-problem">{(error ?? start.error)?.message}</p>
+      ) : (
+        data?.ended && !start.isPending && <p className="text-xs text-problem">{data.ended}</p>
+      )}
+      <p className="text-[11px] break-all text-muted-foreground">
+        By hand: open the folder of the RGB images in it, then File → Change Output Dir → the folder “json” in {folder}
+      </p>
+    </>
   );
 }
 
@@ -82,11 +144,10 @@ export function LabelFiles({ images, overview, onChanged }: { images: TrainingIm
         <a href={api.labelsZipUrl(images)} download aria-disabled={!started} className={link(started, "outline")}>
           <FileArchive /> Download the labels
         </a>
-        <p className="text-[11px] break-all text-muted-foreground">
-          Folder: {folder}
-          <br />
-          In X-AnyLabeling: open the folder of the RGB images, then File → Change Output Dir → the folder “json” in it.
-        </p>
+        <p className="text-[11px] break-all text-muted-foreground">Folder: {folder}</p>
+      </More>
+      <More title="Label in X-AnyLabeling">
+        <OtherProgram images={images} folder={folder} onChanged={onChanged} />
       </More>
       <More title="Bring in labels from another program">
         <p className="text-xs text-muted-foreground">

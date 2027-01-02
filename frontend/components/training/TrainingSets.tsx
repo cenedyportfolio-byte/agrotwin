@@ -77,15 +77,15 @@ export function TrainingSets({ where, id, sets }: { where: TrainingWhere; id: st
           <span className="min-w-0 flex-1 basis-60">
             <span className="break-all">{set.name}</span>{" "}
             <span className="text-xs text-muted-foreground">
-              {set.images.toLocaleString()} enhanced images and their map ({fileSize(set.size_bytes + (set.stitched?.size_bytes ?? 0))}). The
-              images they were made from are deleted.
+              {set.images.toLocaleString()} enhanced images{set.stitched && " and their map"} (
+              {fileSize(set.size_bytes + (set.stitched?.size_bytes ?? 0))}). The images they were made from are deleted.
             </span>
           </span>
           <Button
             variant="outline"
             size="sm"
             disabled={remove.isPending}
-            onClick={() => window.confirm(`Delete ${set.name}, with its map?`) && remove.mutate([set])}
+            onClick={() => window.confirm(`Delete ${set.name}${set.stitched ? ", with its map" : ""}?`) && remove.mutate([set])}
           >
             <Trash2 /> Delete
           </Button>
@@ -184,13 +184,23 @@ function GroupCard({
         ))}
         {enhanced.length > 0 && (
           <span className="text-xs text-muted-foreground">
-            Enhanced: {enhanced.map((s) => `${wayName(s.enhanced?.method ?? null)} ${s.enhanced?.scale}×`).join(", ")}
+            Enhanced: {enhancedText(enhanced)}
           </span>
         )}
       </div>
       <Folders where={where} id={id} sets={sets} deleting={deleting} onDelete={(set) => onDelete([set])} />
     </div>
   );
+}
+
+/** "LocalSR (AI) 2×: RGB and NIR" */
+function enhancedText(sets: TrainingSet[]): string {
+  const ways = new Map<string, Set<string>>();
+  for (const { enhanced, options } of sets) {
+    const way = `${wayName(enhanced?.method ?? null)} ${enhanced?.scale}×`;
+    ways.set(way, (ways.get(way) ?? new Set()).add(options.layer));
+  }
+  return [...ways].map(([way, layers]) => `${way}: ${layerNames([...layers])}`).join("; ");
 }
 
 /** Do the images of the maps match? Their number, size, grid and ground, and where the plants lie. */

@@ -5,12 +5,16 @@
         images/<orthophoto>_r003_c005.jpg   the same pictures under the same names, 2 or 4 times larger
         tiles.csv, dataset.json             as of every set, in the pixels of the larger map
         stitched.tif                        all of them put together, with the map's coordinates
+    <the sets>/<orthophoto>_NDVI_LocalSR_x2/, <orthophoto>_NDVI_TIF_LocalSR_x2/
+                                            a band or an index: as pictures, and with its values as TIFF (no stitched.tif)
 
-- Only the colour photos. Bands and vegetation indices are measurements, which
-  a network would falsify; they were enlarged to the photos' pixels already.
+- Of the photos a network may draw what it likes. Bands and vegetation indices
+  are measurements: of each pixel the mean of what is made of it stays its value
+  (Enlarger.values), and only how it is spread over the smaller pixels is new.
+- All layers enlarged as many times fit on each other, as the cut ones do.
 - A picture shows the same ground as the one it was made from, so a label fits
   both (training_labels keeps them once, for all sets of the same squares).
-- The network sees what lies around a picture, from the pictures next to it:
+- The network sees what lies around a picture, taken from those next to it:
   where they meet in the stitched map, no line shows.
 - The orthophoto and the sets that are there are only read.
 """
@@ -21,18 +25,20 @@ import csv
 import json
 import logging
 import math
-import os
+import re
 import shutil
 from collections import OrderedDict
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
 
 from app.services import limits, training_jobs
+from app.services.storage_service import move
 from app.services.training_service import (
     IMAGES,
     INFO,
@@ -40,12 +46,15 @@ from app.services.training_service import (
     PLAIN,
     RGB,
     STITCHED,
+    STRETCH,
     TABLE,
     TrainingProblem,
+    _alpha_band,
     _info,
     _write_table,
     folders,
     group_of,
+    layer_place,
     where_seen,
 )
 from app.services.training_upscale import METHODS, Enlarger
@@ -66,22 +75,36 @@ FORMATS = ("jpg", "png")
 # ---------------------------------------------------------------------------
 
 
-def photos(root: Path, group: str) -> Path | None:
-    """The set the larger pictures are made from: the group's colour photos,
-    as TIFF where there are some (nothing was lost in them), else PNG or JPG."""
-    import rasterio
+def layers(root: Path, group: str) -> list[str]:
+    """What the group's pictures show: the photos first, then the bands and the indices."""
+    found = {info["options"]["layer"] for folder in folders(root)
+             if (info := _info(folder)) and group_of(folder, info) == group and not info.get("enhanced")}
+    return sorted(found, key=lambda layer: (layer not in RGB, *layer_place(layer)))
 
+
+def source_of(root: Path, group: str, layer: str) -> Path | None:
+    """The set the larger pictures of a layer are made from: as TIFF where
+    there is one (nothing was lost in it), else PNG or JPG."""
     found = {}
     for folder in folders(root):
         info = _info(folder)
-        if info and group_of(folder, info) == group and not info.get("enhanced") and info["options"]["layer"] in RGB:
+        if info and group_of(folder, info) == group and not info.get("enhanced") and info["options"]["layer"] == layer:
             found[info["options"]["format"]] = folder
-    for form in ("tif", "png", "jpg"):
-        if form in found and (first := next((found[form] / IMAGES).glob(f"*.{form}"), None)):
-            with rasterio.open(first) as src:
-                if src.count >= 3 and src.dtypes[0] == "uint8":
-                    return found[form]
-    return None
+    return next((found[form] for form in ("tif", "png", "jpg")
+                 if form in found and next((found[form] / IMAGES).glob(f"*.{form}"), None)), None)
+
+
+def photos(root: Path, group: str) -> Path | None:
+    """The same for the colour photos; None when the group has none."""
+    found = next((folder for layer in RGB if (folder := source_of(root, group, layer))), None)
+    return found if found and _in_colours(next((found / IMAGES).glob(f"*.{_info(found)['options']['format']}"))) else None
+
+
+def _in_colours(picture: Path) -> bool:
+    import rasterio
+
+    with rasterio.open(picture) as src:
+        return src.count >= 3 and src.dtypes[0] == "uint8"
 
 
 class Pictures:
@@ -96,6 +119,7 @@ class Pictures:
         self.rows = [row for row in self.rows if (folder / IMAGES / row["file"]).is_file()]
         if not self.rows:
             raise TrainingProblem("The images of this set are not there any more.")
+        self.colours = _in_colours(folder / IMAGES / self.rows[0]["file"])  # else: one band of measurements
         self._at = {(int(row["x"]), int(row["y"])): row["file"] for row in self.rows}
         self._columns, self._lines = (sorted({place[i] for place in self._at}) for i in (0, 1))
         self._kept: OrderedDict[str, tuple[np.ndarray, np.ndarray]] = OrderedDict()
@@ -107,8 +131,10 @@ class Pictures:
         self.right, self.bottom = (min(right, end[0]), min(bottom, end[1])) if end else (right, bottom)
 
     def read(self, x: int, y: int, width: int, height: int) -> tuple[np.ndarray, np.ndarray]:
-        """This part of the map, (height, width, 3), and where the pictures show something of it."""
-        out, seen = np.zeros((height, width, 3), np.uint8), np.zeros((height, width), bool)
+        """This part of the map, (height, width, 3) of 0-255 or (height, width)
+        of measurements, and where the pictures show something of it."""
+        out = np.zeros((height, width, 3), np.uint8) if self.colours else np.zeros((height, width), np.float32)
+        seen = np.zeros((height, width), bool)
         for top in self._lines:
             for left in self._columns:
                 a, b = max(x, left), min(x + width, left + self.size)
@@ -139,12 +165,36 @@ class Pictures:
             with rasterio.open(path) as src:
                 data = src.read()
                 seen, _ = where_seen(src, data)
-            return np.moveaxis(data[:3], 0, -1).copy(), seen
+            return (np.moveaxis(data[:3], 0, -1).copy() if self.colours else data[0].astype(np.float32)), seen
         from PIL import Image
 
-        picture = np.asarray(Image.open(path).convert("RGB"))
-        black = (picture <= PLAIN).all(axis=2).astype(np.uint8)  # empty; a few dark pixels in the crop are not
-        return picture, cv2.morphologyEx(black, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8)) == 0
+        picture = np.asarray(Image.open(path).convert("RGB" if self.colours else "L"))
+        # black is empty; a few dark pixels in the crop are not
+        black = ((picture <= PLAIN).all(axis=2) if self.colours else picture <= PLAIN).astype(np.uint8)
+        return (picture if self.colours else picture.astype(np.float32)), \
+            cv2.morphologyEx(black, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8)) == 0
+
+    def forget(self) -> None:
+        """Gives back the memory of the pictures that were read."""
+        self._kept.clear()
+
+    def black_white(self) -> tuple[float, float]:
+        """The measurements that are black and white in pictures: those of the
+        set of pictures beside this one, else found here in the same way."""
+        if self.info["options"]["format"] != "tif":
+            return 0.0, 255.0
+        group, layer = group_of(self.folder, self.info), self.info["options"]["layer"]
+        for folder in folders(self.folder.parent):
+            other = _info(folder)
+            if other.get("black_white") and other["options"]["layer"] == layer and group_of(folder, other) == group:
+                return tuple(other["black_white"])
+        some = []
+        for row in self.rows[::max(1, len(self.rows) // 60)]:
+            values, seen = self._load(self.folder / IMAGES / row["file"])
+            some.append(values[::8, ::8][seen[::8, ::8]])
+        every = np.concatenate(some)
+        low, high = np.percentile(every, STRETCH) if every.size else (0, 1)
+        return float(low), float(high) if high > low else float(low) + 1
 
 
 # ---------------------------------------------------------------------------
@@ -162,6 +212,7 @@ def compare(folder: Path, file: str, method: str, scale: int, x: int, y: int, si
     row = next((row for row in pictures.rows if Path(row["file"]).stem == Path(file).stem), None)
     if row is None:
         raise TrainingProblem("There is no such image in this set.")
+    _fits(pictures, method)
     busy = training_jobs.flight_on_gpu()
     if busy and method in METHODS and METHODS[method].needs_gpu:
         raise TrainingProblem(f"{METHODS[method].title} has to wait: {busy}.")
@@ -170,8 +221,13 @@ def compare(folder: Path, file: str, method: str, scale: int, x: int, y: int, si
     top = int(row["y"]) + min(max(0, y), pictures.size - size)
     with Enlarger(method, scale, on_gpu=not busy) as enlarge:
         m = enlarge.around
-        picture, _ = pictures.read(left - m, top - m, size + 2 * m, size + 2 * m)
-        large = enlarge(picture, around=m)
+        picture, seen = pictures.read(left - m, top - m, size + 2 * m, size + 2 * m)
+        if pictures.colours:
+            large = enlarge(picture, around=m)
+        else:
+            levels = pictures.black_white()
+            large = _grey(enlarge.values(_filled(picture, seen), *levels, around=m), levels)
+            large[~_larger_mask(seen, scale, m)] = 0
     out = io.BytesIO()
     Image.fromarray(large).save(out, "WEBP", quality=95, method=2)
     return out.getvalue()
@@ -182,103 +238,214 @@ def compare(folder: Path, file: str, method: str, scale: int, x: int, y: int, si
 # ---------------------------------------------------------------------------
 
 
-def name_of(folder: Path, method: str, scale: int) -> str:
-    """The set's name, after the group's pictures for labelling: <orthophoto>_RGB_LocalSR_x2."""
-    group = group_of(folder, _info(folder))
-    beside = [f for f in folders(folder.parent) if (other := _info(f)) and group_of(f, other) == group
-              and not other.get("enhanced") and other["options"]["layer"] in RGB]
-    base = next((f for form in ("jpg", "png") for f in beside if _info(f)["options"]["format"] == form), folder)
-    return f"{base.name}_{METHODS[method].name}_x{scale}"
+@dataclass(frozen=True)
+class Work:
+    """Larger pictures of one layer that can be made."""
+
+    layer: str
+    folder: Path  # the set they are made from
+    pictures: str | None  # the new set's name; None: it is there already
+    values: str | None  # of the one with the measurements, as TIFF; None: nobody wants it, or it is there
 
 
-def check(root: Path, group: str, method: str, scale: int) -> tuple[Path, str]:
-    """The set to enlarge and the name of the new one; TrainingProblem if it can't be made."""
+def _names(folder: Path, method: str, scale: int) -> tuple[str, str]:
+    """What the sets made from this one are called: <orthophoto>_RGB_LocalSR_x2
+    after the group's pictures for labelling, and <orthophoto>_NDVI_TIF_LocalSR_x2."""
+    info = _info(folder)
+    beside = [f for f in folders(folder.parent) if (other := _info(f)) and group_of(f, other) == group_of(folder, info)
+              and not other.get("enhanced") and other["options"]["layer"] == info["options"]["layer"]]
+    base = next((f.name for form in ("jpg", "png") for f in beside if _info(f)["options"]["format"] == form), None)
+    if base is None:
+        base = folder.name if info["options"]["layer"] in RGB else re.sub(r"_TIF(?=(_\d+)?$)", "", folder.name)
+    return tuple(f"{name}_{METHODS[method].name}_x{scale}" for name in (base, folder.name))
+
+
+def _fits(pictures: Pictures, method: str) -> None:
+    if METHODS.get(method) and METHODS[method].paints and not pictures.colours:
+        raise TrainingProblem(f"{METHODS[method].title} paints details of its own, so it is only for photos. Use LocalSR for "
+                              "bands and indices: it keeps what was measured.")
+
+
+def check(root: Path, group: str, method: str, scale: int, wanted: list[str] | None = None, values: bool = False) -> list[Work]:
+    """What there is to make of these layers (None: of the photos, or of all
+    when there are none); a TrainingProblem when it can't be, or is there.
+    `values`: of bands and indices also a set with their measurements."""
     from app.services import training_models
 
-    folder = photos(root, group)
-    if folder is None:
-        raise TrainingProblem("Only colour photos can be enhanced, and there are none among these images. Bands and "
-                              "vegetation indices hold measurements: an AI that paints would falsify them.")
+    there = layers(root, group)
     if method not in METHODS:
         raise TrainingProblem("There is no such way to enlarge.")
+    if not there:
+        raise TrainingProblem("The images are not there any more.")
+    out, made = [], ""
+    for layer in dict.fromkeys(wanted if wanted is not None else [la for la in there if la in RGB][:1] or there):
+        folder = source_of(root, group, layer) if layer in there else None
+        if folder is None:
+            raise TrainingProblem(f"There are no {layer or 'RGB'} images among these any more.")
+        pictures = Pictures(folder)
+        _fits(pictures, method)
+        if pictures.size * scale > LONGEST_JPEG:
+            raise TrainingProblem("The images would be too large. Choose 2 times, or cut smaller images.")
+        shown, measured = _names(folder, method, scale)
+        wants_values = values and not pictures.colours and pictures.info["options"]["format"] == "tif"
+        work = Work(layer, folder, None if (root / shown).exists() else shown,
+                    measured if wants_values and not (root / measured).exists() else None)
+        if work.pictures or work.values:
+            out.append(work)
+        made = made or shown
     if METHODS[method].model:
         training_models.need(METHODS[method].model)
-    name = name_of(folder, method, scale)
-    if (root / name).exists():
-        raise TrainingProblem(f"{name} is there already. Delete it first to make it again.")
-    if Pictures(folder).size * scale > LONGEST_JPEG:
-        raise TrainingProblem("The images would be too large. Choose 2 times, or cut smaller images.")
-    return folder, name
+    if not out:
+        raise TrainingProblem(f"{made} is there already. Delete it first to make it again." if made else "Choose what to enhance.")
+    return out
 
 
-def make(root: Path, group: str, method: str, scale: int, form: str = "jpg", quality: int = 95) -> dict:
-    """Enlarges every picture of the group and puts them together. The folder
-    shows up only when it is complete. Returns its name and what is in it."""
-    from PIL import Image
-
-    folder, name = check(root, group, method, scale)
+def make(root: Path, group: str, method: str, scale: int, form: str = "jpg", quality: int = 95,
+         wanted: list[str] | None = None, values: bool = False) -> dict:
+    """Enlarges every picture of these layers, and puts each layer together. A
+    folder shows up only when it is complete; those stay when the job is
+    stopped later. Returns how many sets and pictures it made."""
+    todo = check(root, group, method, scale, wanted, values)
     for old in root.glob(f"*{MAKING}"):  # left by a run that was cut off: one such job runs at a time
         shutil.rmtree(old, ignore_errors=True)
-    part = root / f"{name}{MAKING}"
-    pictures = Pictures(folder)
-    info, size = pictures.info, pictures.size
+    sets = [(work, Pictures(work.folder)) for work in todo]
+    done, total = 0, sum(len(pictures.rows) for _, pictures in sets)
+    with Enlarger(method, scale) as enlarge:
+        for work, pictures in sets:
+            _make(root, work, pictures, enlarge, method, form, quality, done, total)
+            done += len(pictures.rows)
+            pictures.forget()
+    names = [name for work in todo for name in (work.pictures, work.values) if name]
+    return {"name": names[0], "sets": len(names), "images": total}
+
+
+def _make(root: Path, work: Work, pictures: Pictures, enlarge: Enlarger, method: str, form: str, quality: int,
+          done: int, total: int) -> None:
+    from PIL import Image
+
+    info, size, scale, m = pictures.info, pictures.size, enlarge.scale, enlarge.around
     rows = sorted(pictures.rows, key=lambda row: (int(row["y"]), int(row["x"])))
     places = [(int(row["x"]), int(row["y"])) for row in rows]
+    levels = None if pictures.colours else pictures.black_white()
+    parts = {name: root / f"{name}{MAKING}" for name in (work.pictures, work.values) if name}
+    shown, measured = parts.get(work.pictures), parts.get(work.values)
     table: list[list] = []
-    written = 0
+    written = dict.fromkeys(parts, 0)
 
-    def save(large: np.ndarray, file: Path) -> int:
+    def save(large: np.ndarray, file: Path) -> tuple[str, int]:
         picture = Image.fromarray(large)
         if form == "png":
             picture.save(file, "PNG", compress_level=3)
         else:
             picture.save(file, "JPEG", quality=quality, subsampling=0)
-        return file.stat().st_size
+        return work.pictures, file.stat().st_size
+
+    def save_values(large: np.ndarray, there: np.ndarray, like: Path, file: Path) -> tuple[str, int]:
+        _write_values(large, there, like, file, scale)
+        return work.values, file.stat().st_size
 
     try:
-        (part / IMAGES).mkdir(parents=True)
+        for part in parts.values():
+            (part / IMAGES).mkdir(parents=True)
         where = _placed(info, pictures.left, pictures.top, scale)
         right, bottom = pictures.right - pictures.left, pictures.bottom - pictures.top
-        with Enlarger(method, scale) as enlarge, ThreadPoolExecutor(2) as pool, _one_map(
-                part / STITCHED, right * scale, bottom * scale, info.get("crs"), where,
-                [((x - pictures.left) * scale, (y - pictures.top) * scale, size * scale) for x, y in places]) as stitched:
-            m, saving = enlarge.around, []
+        map_of_all = _one_map(
+            shown / STITCHED, right * scale, bottom * scale, 3 if pictures.colours else 1, info.get("crs"), where,
+            [((x - pictures.left) * scale, (y - pictures.top) * scale, size * scale) for x, y in places]) if shown else nullcontext()
+        with ThreadPoolExecutor(2) as pool, map_of_all as stitched:
+            saving = []
             for i, (row, (x, y)) in enumerate(zip(rows, places), 1):
                 if shutil.disk_usage(root).free < MIN_FREE_BYTES:
                     raise TrainingProblem("Stopped: the disk with AgroTwin's data is almost full.")
                 picture, seen = pictures.read(x - m, y - m, size + 2 * m, size + 2 * m)
-                large = enlarge(picture, around=m)
                 there = _larger_mask(seen, scale, m)
-                large[~there] = 0
                 stem = Path(row["file"]).stem
-                saving.append(pool.submit(save, large, part / IMAGES / f"{stem}.{form}"))
-                stitched.paste((x - pictures.left) * scale, (y - pictures.top) * scale, large, there)
+                if pictures.colours:
+                    large = enlarge(picture, around=m)
+                else:
+                    large = enlarge.values(_filled(picture, seen), *levels, around=m)
+                    if measured:
+                        saving.append(pool.submit(save_values, large, there, work.folder / IMAGES / row["file"],
+                                                  measured / IMAGES / f"{stem}.tif"))
+                    large = _grey(large, levels)
+                if shown:
+                    large[~there] = 0
+                    saving.append(pool.submit(save, large, shown / IMAGES / f"{stem}.{form}"))
+                    stitched.paste((x - pictures.left) * scale, (y - pictures.top) * scale, large, there)
                 table.append([stem, int(row["row"]), int(row["column"]), x * scale, y * scale, size * scale, size * scale,
                               float(row["filled_percent"]), *_centre(info, x + size / 2, y + size / 2)])
-                while len(saving) > 4:
-                    written += saving.pop(0).result()
-                training_jobs.report(i, len(rows), "images")
-            written += sum(file.result() for file in saving)
-        training_jobs.next_step()
-        _add_overviews(part / STITCHED)
-        _write_table(part / TABLE, table, form, info.get("crs"))
+                while len(saving) > 4 or i == len(rows) and saving:
+                    name, bytes_ = saving.pop(0).result()
+                    written[name] += bytes_
+                training_jobs.report(done + i, total, "images")
+        if shown:
+            training_jobs.report(done + len(rows), total, said="Getting the map ready to look at")
+            _add_overviews(shown / STITCHED)
         gsd = info.get("gsd_cm")
-        about = {
-            **info, "name": name, "made_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "images": len(table),
-            "gsd_cm": gsd and gsd / scale, "transform": list(_placed(info, 0, 0, scale))[:6], "size_bytes": written,
-            "options": {**info["options"], "format": form, "quality": quality},  # tile_px: of the pictures it was made from
-            "enhanced": {"method": method, "scale": scale, "from": folder.name},
-            # its top left corner is pixel (x, y) of the map the pictures were cut from
-            "stitched": {"x": pictures.left, "y": pictures.top, "width": right * scale, "height": bottom * scale,
-                         "size_bytes": (part / STITCHED).stat().st_size}}
-        about.pop("end", None)
-        (part / INFO).write_text(json.dumps(about, indent=2, ensure_ascii=False), encoding="utf-8")
+        for name, part in parts.items():
+            as_values = part is measured
+            _write_table(part / TABLE, table, "tif" if as_values else form, info.get("crs"))
+            about = {
+                **info, "name": name, "made_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "images": len(table),
+                "gsd_cm": gsd and gsd / scale, "transform": list(_placed(info, 0, 0, scale))[:6], "size_bytes": written[name],
+                # tile_px: of the pictures it was made from
+                "options": {**info["options"], **({"format": "tif"} if as_values else {"format": form, "quality": quality})},
+                "black_white": None if as_values or levels is None else levels if info["options"]["format"] == "tif" else info.get("black_white"),
+                "enhanced": {"method": method, "scale": scale, "from": work.folder.name},
+                # its top left corner is pixel (x, y) of the map the pictures were cut from
+                "stitched": None if as_values else {
+                    "x": pictures.left, "y": pictures.top, "width": right * scale, "height": bottom * scale,
+                    "size_bytes": (part / STITCHED).stat().st_size}}
+            about.pop("end", None)
+            (part / INFO).write_text(json.dumps(about, indent=2, ensure_ascii=False), encoding="utf-8")
         training_jobs.check()
-        os.replace(part, root / name)
+        for name, part in parts.items():
+            move(part, root / name)
     finally:
-        shutil.rmtree(part, ignore_errors=True)
-    log.info("training: %s: %d pictures, %d x %d px together", name, len(table), right * scale, bottom * scale)
-    return {"name": name, "images": len(table)}
+        for part in parts.values():
+            shutil.rmtree(part, ignore_errors=True)
+    log.info("training: %s: %d pictures, %d x %d px together", ", ".join(parts), len(table), right * scale, bottom * scale)
+
+
+def _grey(values: np.ndarray, levels: tuple[float, float]) -> np.ndarray:
+    """Measurements as a picture, like the cut ones (training_service._picture)."""
+    low, high = levels
+    return (np.clip((values - low) / (high - low), 0, 1) * 255).round().astype(np.uint8)
+
+
+def _filled(values: np.ndarray, seen: np.ndarray) -> np.ndarray:
+    """Measurements with what is empty filled by the nearest ones: else the
+    edge of the field would be sharpened into them."""
+    import cv2
+
+    if seen.all() or not seen.any():
+        return values
+    nearest = cv2.distanceTransformWithLabels((~seen).astype(np.uint8), cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)[1]
+    known = np.zeros(nearest.max() + 1, values.dtype)
+    known[nearest[seen]] = values[seen]
+    return known[nearest]
+
+
+def _write_values(large: np.ndarray, there: np.ndarray, like: Path, file: Path, scale: int) -> None:
+    """A TIFF as `like`, the picture it was made from, with the larger one's values and pixels."""
+    import rasterio
+
+    with rasterio.open(like) as src:
+        kind, alpha = np.dtype(src.dtypes[0]), _alpha_band(src)
+        whole = kind.kind in "iu"
+        empty = src.nodata if src.nodata is not None else 0 if whole else np.nan
+        data = np.where(there, np.rint(large) if whole else large, empty)
+        if whole:
+            data = np.clip(data, np.iinfo(kind).min, np.iinfo(kind).max)
+        with rasterio.open(
+                file, "w", driver="GTiff", width=large.shape[1], height=large.shape[0], count=src.count, dtype=kind, crs=src.crs,
+                transform=src.transform * rasterio.Affine.scale(1 / scale), nodata=src.nodata, compress="deflate",
+                predictor=2 if whole else 3, interleave="band") as dst:
+            dst.colorinterp, dst.scales, dst.offsets = src.colorinterp, src.scales, src.offsets
+            for band in range(1, src.count + 1):
+                dst.write(np.where(there, src.read(alpha).max(), 0).astype(kind) if band == alpha else data.astype(kind), band)
+                if src.descriptions[band - 1]:
+                    dst.set_band_description(band, src.descriptions[band - 1])
 
 
 def _larger_mask(seen: np.ndarray, scale: int, around: int) -> np.ndarray:
@@ -334,6 +501,7 @@ class _Blocks:
 
     def paste(self, x: int, y: int, picture: np.ndarray, seen: np.ndarray) -> None:
         height, width = seen.shape
+        picture = picture.reshape(height, width, -1)
         for block in self._under(x, y, width, height):
             self._missing[block] -= 1
             if block in self._written:
@@ -346,11 +514,11 @@ class _Blocks:
                 self._open.pop(block, None)
                 self._write(block, picture[its], seen[its])
                 continue
-            whole = self._open.setdefault(block, np.zeros((bottom - top, right - left, 4), np.uint8))
+            whole = self._open.setdefault(block, np.zeros((bottom - top, right - left, self._dst.count + 1), np.uint8))
             here, new = whole[a - top:b - top, c - left:d - left], seen[its]
-            here[new, :3], here[new, 3] = picture[its][new], 255
+            here[new, :-1], here[new, -1] = picture[its][new], 255
             if not self._missing[block]:
-                self._write(block, whole[..., :3], whole[..., 3] > 0)
+                self._write(block, whole[..., :-1], whole[..., -1] > 0)
                 del self._open[block]
 
     def _write(self, block: tuple[int, int], picture: np.ndarray, seen: np.ndarray) -> None:
@@ -364,15 +532,15 @@ class _Blocks:
 
 
 @contextmanager
-def _one_map(path: Path, width: int, height: int, crs: str | None, transform,
+def _one_map(path: Path, width: int, height: int, bands: int, crs: str | None, transform,
              squares: list[tuple[int, int, int]]) -> Iterator[_Blocks]:
-    """A new, empty map to paste these squares (x, y, size) into."""
+    """A new, empty map in colours (3 bands) or grey (1) to paste these squares (x, y, size) into."""
     import rasterio
 
     with rasterio.Env(GDAL_TIFF_INTERNAL_MASK=True), rasterio.open(
-            path, "w", driver="GTiff", width=width, height=height, count=3, dtype="uint8", crs=crs, transform=transform,
-            tiled=True, blockxsize=BLOCK, blockysize=BLOCK, interleave="pixel", photometric="YCBCR", compress="JPEG",
-            jpeg_quality=STITCH_QUALITY, sparse_ok=True, num_threads="ALL_CPUS", BIGTIFF="YES") as dst:
+            path, "w", driver="GTiff", width=width, height=height, count=bands, dtype="uint8", crs=crs, transform=transform,
+            tiled=True, blockxsize=BLOCK, blockysize=BLOCK, interleave="pixel", compress="JPEG",
+            **({"photometric": "YCBCR"} if bands == 3 else {}), jpeg_quality=STITCH_QUALITY, sparse_ok=True, num_threads="ALL_CPUS", BIGTIFF="YES") as dst:
         yield _Blocks(dst, squares)
 
 

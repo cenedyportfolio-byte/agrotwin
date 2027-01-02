@@ -1,7 +1,8 @@
-"""Makes a colour picture 2 or 4 times larger, for Training OP (training_enhance).
+"""Makes a picture 2 or 4 times larger, for Training OP (training_enhance).
 
     with Enlarger("localsr", 4) as enlarge:
-        large = enlarge(picture)          # (height, width, 3) of 0-255, both times
+        large = enlarge(picture)          # a colour photo: (height, width, 3) of 0-255, both times
+        large = enlarge.values(ndvi, 0.1, 0.9)   # measurements: (height, width)
 
 - "localsr" and "realesrgan" are networks that were trained on photographs:
   they draw what a sharper photo would most likely show. LocalSR stays close to
@@ -13,8 +14,9 @@ A large picture goes through in pieces with as much of their surroundings as
 the network looks at, so nothing shows where they meet. The pieces are as large
 as the GPU has room for. Without a GPU, LocalSR runs on the processor.
 
-Only for photographs: bands and vegetation indices hold measurements, which a
-network that paints would falsify.
+Bands and vegetation indices hold measurements, which a network that paints
+would falsify. `values` lets it say only how a pixel's value is spread over the
+smaller pixels made from it: their mean is what was measured.
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ log = logging.getLogger(__name__)
 SCALES = (2, 4)
 NATIVE = 4  # how much larger the networks make a picture
 SMALLEST_PX = 128  # the side of a piece
+CORRECTIONS = 4  # of what a network made of measurements, before the last one
 
 
 @dataclass(frozen=True)
@@ -46,11 +49,12 @@ class Method:
     bytes_per_pixel: int  # GPU memory for a piece, for each of its pixels
     largest_px: int  # the side of a piece
     needs_gpu: bool = False
+    paints: bool = False  # details that were not in the photo: never on measurements
 
 
 METHODS = {
     "localsr": Method("LocalSR", "LocalSR (AI)", "localsr", 32, 1400, 1152),
-    "realesrgan": Method("RealESRGAN", "Real-ESRGAN (AI)", "realesrgan", 64, 11_500, 512, needs_gpu=True),
+    "realesrgan": Method("RealESRGAN", "Real-ESRGAN (AI)", "realesrgan", 64, 11_500, 512, needs_gpu=True, paints=True),
     "bicubic": Method("Bicubic", "Normal enlarging", None, 4, 0, 4096),
 }
 
@@ -107,12 +111,28 @@ class Enlarger:
             large, native = enlarge_plainly(picture, self.scale), self.scale
         else:
             large, native = self._through(picture), NATIVE
-        edge = around * native
-        large = large[edge:large.shape[0] - edge, edge:large.shape[1] - edge]
+        large = _inner(large, around * native)
         if native != self.scale:
             size = large.shape[1] * self.scale // native, large.shape[0] * self.scale // native
             large = cv2.resize(large, size, interpolation=cv2.INTER_AREA)
         return large
+
+    def values(self, measured: np.ndarray, low: float, high: float, around: int = 0) -> np.ndarray:
+        """Measurements (height, width), larger. What is made of a pixel has the
+        pixel's value as its mean. `low`, `high`: about the lowest and the
+        highest value of the whole map, which the network gets as black and white."""
+        import cv2
+
+        measured, low, high = measured.astype(np.float32), float(low), float(high)
+        span = max(high - low, 1e-9) * 1.3  # room for the few values beyond them
+        grey = np.clip((measured - (low + high) / 2) / span + 0.5, 0, 1)
+        large = self(grey)
+        large = (large - 0.5) * span + (low + high) / 2
+        size = large.shape[::-1]
+        for i in range(CORRECTIONS + 1):  # smoothly, and what is still missing then evenly
+            off = measured - cv2.resize(large, measured.shape[::-1], interpolation=cv2.INTER_AREA)
+            large += cv2.resize(off, size, interpolation=cv2.INTER_LINEAR if i < CORRECTIONS else cv2.INTER_NEAREST)
+        return _inner(large, around * self.scale)
 
     # ── through the network ──
 
@@ -137,21 +157,30 @@ class Enlarger:
                 log.info("training: pieces of %d px now, the GPU's memory is short", self._piece)
 
     def _pieces(self, picture: np.ndarray, side: int) -> np.ndarray:
+        """`picture`: colours of 0-255, or one grey (height, width) of 0-1."""
         torch, around = self._torch, self.around
         height, width = picture.shape[:2]
-        out = np.empty((height * NATIVE, width * NATIVE, 3), np.uint8)
-        whole = torch.from_numpy(np.ascontiguousarray(picture)).permute(2, 0, 1)
+        grey = picture.ndim == 2
+        out = np.empty((height * NATIVE, width * NATIVE), np.float32) if grey else np.empty(
+            (height * NATIVE, width * NATIVE, 3), np.uint8)
+        whole = torch.from_numpy(np.ascontiguousarray(picture))
+        whole = whole.expand(3, -1, -1) if grey else whole.permute(2, 0, 1)
         with torch.inference_mode():
             for y, y1 in _parts(height, side):
                 for x, x1 in _parts(width, side):
                     a, b, c, d = max(0, y - around), min(height, y1 + around), max(0, x - around), min(width, x1 + around)
                     piece = whole[None, :, a:b, c:d]
-                    piece = (piece.cuda().half() if self._on_gpu else piece.float()) / 255
+                    piece = (piece.cuda().half() if self._on_gpu else piece.float()) / (1 if grey else 255)
                     piece = piece.to(memory_format=torch.channels_last)  # a quarter faster
-                    large = (self._network(piece)[0].float().clamp(0, 1) * 255).round().byte()
+                    large = self._network(piece)[0].float()
                     large = large[:, (y - a) * NATIVE:(y1 - a) * NATIVE, (x - c) * NATIVE:(x1 - c) * NATIVE]
-                    out[y * NATIVE:y1 * NATIVE, x * NATIVE:x1 * NATIVE] = large.permute(1, 2, 0).cpu().numpy()
+                    large = large.mean(0) if grey else (large.clamp(0, 1) * 255).round().byte().permute(1, 2, 0)
+                    out[y * NATIVE:y1 * NATIVE, x * NATIVE:x1 * NATIVE] = large.cpu().numpy()
         return out
+
+
+def _inner(picture: np.ndarray, edge: int) -> np.ndarray:
+    return picture[edge:picture.shape[0] - edge, edge:picture.shape[1] - edge]
 
 
 def _parts(length: int, longest: int) -> list[tuple[int, int]]:

@@ -8,27 +8,37 @@ import { cn } from "cn";
 import { api } from "@/lib/api";
 import { fileSize } from "@/lib/bytes";
 import { serverTime } from "@/lib/serverTime";
-import { wayName } from "@/lib/trainingLayers";
-import type { EnhanceMethod, TrainingProject, TrainingSet } from "@/lib/types";
+import { isMeasured, layerName, layerNames, wayName } from "@/lib/trainingLayers";
+import type { EnhanceMethod, TrainingProject, TrainingSet, TrainingShown } from "@/lib/types";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { JobPanel, useTrainingJob } from "./JobPanel";
 import { NeedsModel, useModelFiles } from "./ModelFiles";
 import { shortName } from "./states";
+import { SELECT } from "./styles";
 import { imagesHref, useImagesChanged } from "./useImages";
 
 const PART_PX = 128; // the side of the part that is compared, in the image's pixels
 const WAYS: { method: EnhanceMethod; about: string }[] = [
   { method: "localsr", about: "Clearer, and close to the original. Recommended." },
-  { method: "realesrgan", about: "Sharper, but paints details that are not in the photo. Slow." },
+  { method: "realesrgan", about: "Sharper, but paints details that are not in the photo. Slow. Only for photos." },
   { method: "bicubic", about: "No AI: larger, but not clearer." },
 ];
-const BYTES_PER_PIXEL = { 2: 1.1, 4: 0.7 }; // of an enhanced image and its part of the map, about
+/** About how many bytes an enhanced image and its part of the map take, for each of its pixels. */
+const PHOTO_BYTES = { 2: 1.1, 4: 0.7 };
+const GREY_BYTES = { 2: 0.65, 4: 0.4 };
+/** The same for a TIFF with the measured values: a band of a drone's camera, and an index. */
+const valueBytes = (layer: string) => (["GREEN", "RED", "RED_EDGE", "NIR"].includes(layer) ? 1.8 : 2.9);
 
-/** Makes the cut photos larger and clearer, and puts them together to one map (backend training_enhance). */
+/** Makes the cut images larger and clearer, and puts them together to one map of each kind (backend training_enhance). */
 export function Enhance({ images }: { images: TrainingProject }) {
   const qc = useQueryClient();
+  const kinds = images.shown.filter((s) => s.scale === 1);
+  const photos = kinds.filter((s) => !isMeasured(s.layer));
   const [scale, setScale] = useState<2 | 4>(2);
   const [method, setMethod] = useState<EnhanceMethod>("localsr");
+  const [layers, setLayers] = useState(() => (photos.length ? photos : kinds).map((s) => s.layer));
+  const [values, setValues] = useState(false);
   const key = ["training-images-job", "enhance", images.where, images.source_id, images.group];
   const source = useQuery({
     queryKey: ["training-source", images.where, images.source_id],
@@ -37,27 +47,40 @@ export function Enhance({ images }: { images: TrainingProject }) {
   const refresh = useImagesChanged();
   const { job, busy } = useTrainingJob(key, () => api.getImagesJob(images, "enhance"), refresh);
   const start = useMutation({
-    mutationFn: () => api.enhanceImages(images, method, scale),
+    mutationFn: () => api.enhanceImages(images, { layers, method, scale, values }),
     onSuccess: (queued) => qc.setQueryData(key, queued),
   });
   const { ready } = useModelFiles();
-  const photo = images.shown.find((s) => s.scale === 1 && (s.layer === "RGB" || s.layer === ""));
-  const made = source.data?.sets.filter((s) => s.enhanced && s.group === images.group) ?? [];
-  const there = made.some((s) => s.enhanced?.method === method && s.enhanced.scale === scale);
-  const usable = method === "bicubic" || ready(method);
-
-  if (!photo)
-    return (
-      <p className="max-w-2xl text-sm text-muted-foreground">
-        There are no colour photos among these images. Only photos can be enhanced: bands and vegetation indices are
-        measurements, and an AI that paints would falsify them.
-      </p>
+  const sets = source.data?.sets.filter((s) => s.group === images.group) ?? [];
+  const made = sets.filter((s) => s.enhanced);
+  const isThere = (layer: string, tif: boolean) =>
+    made.some(
+      (s) => s.options.layer === layer && s.enhanced?.method === method && s.enhanced.scale === scale && (s.options.format === "tif") === tif,
     );
+  /** Measurements that were cut as TIFF, too. */
+  const hasValues = (layer: string) =>
+    isMeasured(layer) && sets.some((s) => !s.enhanced && s.options.layer === layer && s.options.format === "tif");
+
+  const pixels = images.images * (images.size * scale) ** 2;
+  const bytes = layers.reduce(
+    (sum, layer) =>
+      sum +
+      (isThere(layer, false) ? 0 : pixels * (isMeasured(layer) ? GREY_BYTES : PHOTO_BYTES)[scale]) +
+      (values && hasValues(layer) && !isThere(layer, true) ? pixels * valueBytes(layer) : 0),
+    0,
+  );
+  const unfit = method === "realesrgan" && layers.some(isMeasured);
+  const usable = method === "bicubic" || ready(method);
+  const tick = (layer: string, on: boolean) =>
+    setLayers(kinds.map((s) => s.layer).filter((l) => (l === layer ? on : layers.includes(l))));
+
+  if (!kinds.length)
+    return <p className="text-sm text-muted-foreground">The images these were enhanced from are deleted. Cut the orthophoto again first.</p>;
   return (
     <div className="max-w-5xl space-y-5">
       <p className="text-sm text-muted-foreground">
-        Makes the cut photos larger and clearer, then puts them together to one map. The orthophoto and the images you have
-        stay as they are. Labels fit the enhanced images too. Bands and NDVI are not enhanced: they are measurements.
+        Makes the cut images larger and clearer, then puts them together to one map. The orthophoto and the images you have stay
+        as they are. Labels fit the enhanced images too.
       </p>
       <section className="space-y-4 rounded-xl border border-border bg-surface p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -76,10 +99,46 @@ export function Enhance({ images }: { images: TrainingProject }) {
             ))}
           </div>
         </div>
-        <Compare images={images} photo={photo} scale={scale} />
+        <Compare images={images} kinds={kinds} scale={scale} />
       </section>
       <section className="space-y-4 rounded-xl border border-border bg-surface p-4 sm:p-5">
         <h2 className="text-sm font-semibold">2. Enhance all {images.images.toLocaleString()} images</h2>
+        {kinds.length > 1 && (
+          <fieldset className="space-y-2 text-sm">
+            <legend className="mb-1.5">Of these maps</legend>
+            <div className="flex flex-wrap gap-x-5 gap-y-2">
+              {kinds.map(({ layer }) => (
+                <label key={layer} className="flex cursor-pointer items-center gap-2">
+                  <Checkbox checked={layers.includes(layer)} onCheckedChange={(on) => tick(layer, on === true)} /> {layerName(layer)}
+                </label>
+              ))}
+              {(layers.length < kinds.length || photos.length > 0) && (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => setLayers((layers.length < kinds.length ? kinds : photos).map((s) => s.layer))}
+                >
+                  {layers.length < kinds.length ? "All of them" : "Only the photos"}
+                </Button>
+              )}
+            </div>
+          </fieldset>
+        )}
+        {layers.some(isMeasured) && (
+          <p className="text-xs text-muted-foreground">
+            Bands and indices are measurements. Each measured value is kept: the small pixels that are made of one pixel have
+            exactly its value as their average. The AI only decides how it is spread over them.
+          </p>
+        )}
+        {layers.some(hasValues) && (
+          <label className="flex cursor-pointer items-start gap-2 text-sm">
+            <Checkbox className="mt-0.5" checked={values} onCheckedChange={(on) => setValues(on === true)} />
+            <span>
+              Also as TIFF with the values, for calculations{" "}
+              <span className="text-muted-foreground">(for looking and labelling, the JPG images are enough)</span>
+            </span>
+          </label>
+        )}
         <div className="grid gap-2 sm:grid-cols-3">
           {WAYS.map((way) => (
             <label
@@ -105,15 +164,19 @@ export function Enhance({ images }: { images: TrainingProject }) {
         </div>
         {method !== "bicubic" && <NeedsModel id={method}>This way needs an AI model that is not on this computer yet.</NeedsModel>}
         <div className="flex flex-wrap items-center gap-3">
-          <Button size="lg" disabled={busy || start.isPending || !usable || there} onClick={() => start.mutate()}>
+          <Button size="lg" disabled={busy || start.isPending || !usable || unfit || !bytes} onClick={() => start.mutate()}>
             {busy || start.isPending ? <Loader2 className="animate-spin" /> : <Sparkles />} Enhance all images {scale}×
           </Button>
           <p className="min-w-0 flex-1 basis-64 text-sm text-muted-foreground">
-            {there
-              ? "These are there already, see below."
-              : `Makes images of ${images.size * scale} × ${images.size * scale} pixels and one map of them, in a new folder: about ${fileSize(
-                  images.images * (images.size * scale) ** 2 * BYTES_PER_PIXEL[scale],
-                )}.`}
+            {!layers.length
+              ? "Tick at least one map."
+              : unfit
+                ? `${wayName(method)} is only for photos. Choose LocalSR, or untick ${layerNames(layers.filter(isMeasured))}.`
+                : !bytes
+                  ? "These are there already, see below."
+                  : `Makes images of ${images.size * scale} × ${images.size * scale} pixels${
+                      layers.length > 1 ? `, and one map of each of the ${layers.length} kinds` : " and one map of them"
+                    }, in new folders: about ${fileSize(bytes)}.`}
           </p>
         </div>
         {start.error && <p className="text-sm text-problem">{start.error.message}</p>}
@@ -125,38 +188,35 @@ export function Enhance({ images }: { images: TrainingProject }) {
         {source.data && made.length === 0 && (
           <p className="text-sm text-muted-foreground">None yet. They show up here, with their map.</p>
         )}
-        {made.map((set) => (
-          <EnhancedSet key={set.name} images={images} set={set} onChanged={refresh} />
-        ))}
+        {WAYS.flatMap((way) => [2, 4].map((times) => made.filter((s) => s.enhanced?.method === way.method && s.enhanced.scale === times)))
+          .filter((same) => same.length > 0)
+          .map((same) => (
+            <EnhancedSets key={`${same[0].enhanced?.method} ${same[0].enhanced?.scale}`} images={images} sets={same} onChanged={refresh} />
+          ))}
       </section>
     </div>
   );
 }
 
 /** One image: click on a place, and see that part of it in every way. */
-function Compare({
-  images,
-  photo,
-  scale,
-}: {
-  images: TrainingProject;
-  photo: TrainingProject["shown"][number];
-  scale: number;
-}) {
+function Compare({ images, kinds, scale }: { images: TrainingProject; kinds: TrainingShown[]; scale: number }) {
   const overview = useQuery({
     queryKey: ["training-labels", images.where, images.source_id, images.group],
     queryFn: () => api.getLabelsOverview(images),
   });
   const all = overview.data?.images ?? [];
   const [at, setAt] = useState<number | null>(null);
+  const [asked, setAsked] = useState<string | null>(null);
+  const kind = kinds.find((s) => s.layer === asked) ?? kinds[0];
   const image = all[at ?? Math.floor(all.length / 2)]; // the first ones lie at the edge of the field
   const size = Math.min(PART_PX, images.size);
   const middle = (images.size - size) / 2;
   const [place, setPlace] = useState({ x: middle, y: middle });
   if (overview.isError) return <p className="text-sm text-problem">{overview.error.message}</p>;
   if (!image) return <Loader2 className="animate-spin text-muted-foreground" size={18} />;
-  const url = api.shownImageUrl(images, photo, image.name);
+  const url = api.shownImageUrl(images, kind, image.name);
   const share = (v: number) => `${(v / images.size) * 100}%`;
+  const ways = (["bicubic", "localsr", "realesrgan"] as const).filter((way) => way !== "realesrgan" || !isMeasured(kind.layer));
   return (
     <div className="grid gap-4 md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
       <div className="space-y-2">
@@ -177,11 +237,22 @@ function Compare({
             style={{ left: share(place.x), top: share(place.y), width: share(size), height: share(size) }}
           />
         </button>
-        <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
           <span>{shortName(image.name)} · click on a place to compare it</span>
-          <Button variant="outline" size="xs" onClick={() => setAt(Math.floor(Math.random() * all.length))}>
-            <Shuffle /> Another image
-          </Button>
+          <span className="flex items-center gap-2">
+            {kinds.length > 1 && (
+              <select aria-label="Map" value={kind.layer} onChange={(e) => setAsked(e.target.value)} className={cn(SELECT, "py-1 text-xs")}>
+                {kinds.map((s) => (
+                  <option key={s.layer} value={s.layer}>
+                    {layerName(s.layer)}
+                  </option>
+                ))}
+              </select>
+            )}
+            <Button variant="outline" size="xs" onClick={() => setAt(Math.floor(Math.random() * all.length))}>
+              <Shuffle /> Another image
+            </Button>
+          </span>
         </div>
       </div>
       <div className="grid grid-cols-2 gap-2 self-start">
@@ -199,8 +270,8 @@ function Compare({
             }}
           />
         </Panel>
-        {(["bicubic", "localsr", "realesrgan"] as const).map((method) => (
-          <Way key={method} images={images} part={{ name: image.name, method, scale, ...place, size }} />
+        {ways.map((method) => (
+          <Way key={method} images={images} part={{ layer: kind.layer, name: image.name, method, scale, ...place, size }} />
         ))}
       </div>
     </div>
@@ -223,7 +294,7 @@ function Way({ images, part }: { images: TrainingProject; part: Parameters<typeo
     <Panel title={wayName(part.method)}>
       {!usable && model ? (
         <div className="absolute inset-0 flex items-center justify-center p-2 text-center">
-          <NeedsModel id={model.id} className="border-0 bg-transparent p-0 text-xs">
+          <NeedsModel id={model.id} className="border-0 bg-transparent p-0 text-xs [&_button]:h-auto [&_button]:py-1 [&_button]:whitespace-normal">
             Not on this computer yet.
           </NeedsModel>
         </div>
@@ -248,49 +319,79 @@ function Panel({ title, children }: { title: string; children: React.ReactNode }
   );
 }
 
-function EnhancedSet({ images, set, onChanged }: { images: TrainingProject; set: TrainingSet; onChanged: () => void }) {
+/** What one way of enhancing made: a line for each map. */
+function EnhancedSets({ images, sets, onChanged }: { images: TrainingProject; sets: TrainingSet[]; onChanged: () => void }) {
   const remove = useMutation({
-    mutationFn: () => api.deleteTrainingSet(images.where, images.source_id, set.name),
+    mutationFn: async (gone: TrainingSet[]) => {
+      for (const set of gone) await api.deleteTrainingSet(images.where, images.source_id, set.name);
+    },
     onSettled: onChanged,
   });
-  const link = cn(buttonVariants({ variant: "outline", size: "sm" }));
+  const [first] = sets;
+  const size = first.options.tile_px * (first.enhanced?.scale ?? 1); // tile_px: of the images they were made from
+  const link = cn(buttonVariants({ variant: "outline", size: "xs" }));
+  const drop = (gone: TrainingSet[], what: string) =>
+    window.confirm(`Delete ${what}? Your labels and the other images stay.`) && remove.mutate(gone);
   return (
     <div className="space-y-3 rounded-xl border border-border bg-surface p-4">
-      <div>
-        <h3 className="font-medium break-all">
-          {wayName(set.enhanced?.method ?? null)} {set.enhanced?.scale}×{" "}
-          <span className="font-normal text-muted-foreground">
-            · {set.images.toLocaleString()} images of {set.options.tile_px} × {set.options.tile_px} pixels
-          </span>
-        </h3>
-        <p className="text-xs text-muted-foreground">
-          {serverTime(set.made_at)?.toLocaleString([], { dateStyle: "medium", timeStyle: "short" })} · images{" "}
-          {fileSize(set.size_bytes)}
-          {set.stitched && ` · map ${fileSize(set.stitched.size_bytes)}, ${set.stitched.width.toLocaleString()} × ${set.stitched.height.toLocaleString()} pixels`}
-        </p>
-        <p className="text-[11px] break-all text-muted-foreground">Folder: {set.folder}</p>
-      </div>
-      <div className="flex flex-wrap gap-2">
-        {set.stitched && (
-          <Link href={imagesHref("/training/map", images, { map: set.name })} className={cn(buttonVariants({ size: "sm" }))}>
-            <MapIcon /> See it on the map
-          </Link>
-        )}
-        <Link href={imagesHref("/training/annotate", images)} className={link}>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h3 className="font-medium">
+            {wayName(first.enhanced?.method ?? null)} {first.enhanced?.scale}×{" "}
+            <span className="font-normal text-muted-foreground">
+              · {first.images.toLocaleString()} images of {size} × {size} pixels
+              {sets.length > 1 && " in each folder"}
+            </span>
+          </h3>
+          <p className="text-[11px] break-all text-muted-foreground">
+            Folder: {sets.length > 1 ? first.folder.replace(/[\\/][^\\/]*$/, "") : first.folder}
+          </p>
+        </div>
+        <Link href={imagesHref("/training/annotate", images)} className={cn(buttonVariants({ variant: "outline", size: "sm" }))}>
           <SquarePen /> Annotate
         </Link>
-        <a href={api.trainingZipUrl(images.where, images.source_id, set.name)} download className={link}>
-          <FileArchive /> ZIP of the images
-        </a>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={remove.isPending}
-          onClick={() => window.confirm(`Delete these enhanced images and their map? Your labels and the other images stay.`) && remove.mutate()}
-        >
-          {remove.isPending ? <Loader2 className="animate-spin" /> : <Trash2 />} Delete
-        </Button>
       </div>
+      <ul className="text-sm">
+        {sets.map((set) => {
+          const name = `${layerName(set.options.layer)}${set.options.format === "tif" ? " with its values (TIFF)" : ""}`;
+          return (
+            <li key={set.name} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border py-2 last:pb-0">
+              <span className="min-w-0 flex-1 basis-60">
+                <span className="font-medium">{name}</span>
+                <span className="block text-xs text-muted-foreground">
+                  {serverTime(set.made_at)?.toLocaleString([], { dateStyle: "medium", timeStyle: "short" })} · images{" "}
+                  {fileSize(set.size_bytes)}
+                  {set.stitched &&
+                    ` · map ${fileSize(set.stitched.size_bytes)}, ${set.stitched.width.toLocaleString()} × ${set.stitched.height.toLocaleString()} pixels`}
+                </span>
+              </span>
+              <span className="flex flex-wrap gap-1.5">
+                {set.stitched && (
+                  <Link href={imagesHref("/training/map", images, { map: set.name })} className={cn(buttonVariants({ size: "xs" }))}>
+                    <MapIcon /> See it on the map
+                  </Link>
+                )}
+                <a href={api.trainingZipUrl(images.where, images.source_id, set.name)} download className={link}>
+                  <FileArchive /> ZIP of the images
+                </a>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  disabled={remove.isPending}
+                  onClick={() => drop([set], `the enhanced ${name} images${set.stitched ? " and their map" : ""}`)}
+                >
+                  {remove.isPending && remove.variables.includes(set) ? <Loader2 className="animate-spin" /> : <Trash2 />} Delete
+                </Button>
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+      {sets.length > 1 && (
+        <Button variant="outline" size="xs" disabled={remove.isPending} onClick={() => drop(sets, `all ${sets.length} folders of this list`)}>
+          <Trash2 /> Delete all {sets.length}
+        </Button>
+      )}
       {remove.error && <p className="text-sm text-problem">{remove.error.message}</p>}
     </div>
   );

@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 import shutil
 import time
@@ -47,6 +46,7 @@ from app.services import (
     training_line,
     training_service,
 )
+from app.services.storage_service import move
 from app.services.training_service import LINE, MIN_FREE_BYTES, Line, Options, Source, TrainingProblem
 
 log = logging.getLogger(__name__)
@@ -163,10 +163,10 @@ def finish(upload_id: str) -> str:
         raise
     if about["belongs_to"] is not None:
         name = about["belongs_to"]
-        os.replace(path, _map_file(source, layer))
+        move(path, _map_file(source, layer))
     else:
         name = _new_folder(results_service.name_part(about["name"], 80) or "orthophoto")
-        os.replace(path, settings.training_dir / name / f"{name}.tif")
+        move(path, settings.training_dir / name / f"{name}.tif")
     cancel(upload_id)  # what was said about it
     log.info("training: orthophoto %s: %s added", name, layer or "the file")
     return name
@@ -257,7 +257,7 @@ def make_index(source: Source, index: str) -> None:
                     with np.errstate(divide="ignore", invalid="ignore"):
                         value = np.where(there & also & (a + b > 0), (a - b) / (a + b), np.nan)
                     out.write(value.astype(np.float32), 1, window=window)
-        os.replace(path, _map_file(source, index))
+        move(path, _map_file(source, index))
     except (OSError, RasterioError) as exc:
         log.warning("training: %s of %s: %s", index, source.root.name, exc)
         raise TrainingProblem(f"{index} could not be made: a band's file can't be read, or AgroTwin's disk is full.") from exc

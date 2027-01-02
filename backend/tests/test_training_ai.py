@@ -6,13 +6,16 @@ that find the dark green of the test field's weeds by its colour:
 - finds that look like the crop lose their sureness
 - a run over all pictures leaves finished ones and a person's labels alone
 - a model trained here gets the kind of pictures it knows, seen from the same height
-- a full graphics card is said in words, and the models leave it after a while
+- a full graphics card is said in words, and the models leave it after a while,
+  also those that refer to themselves
+- YOLOE is told what to look for only when that changes: each time costs memory
 
 Run (from backend/):  python -m tests.test_training_ai
 """
 
 import json
 import time
+import weakref
 from types import SimpleNamespace
 
 from tests.training_field import GSD, SIDE, cut, orthophoto, raises, weeds_in  # first: it sets AgroTwin's folder
@@ -342,13 +345,34 @@ def test_memory():
                 pass
 
         assert "no memory left" in raises(TrainingProblem, use) and not ai._loaded
+
+        class Network:  # as Ultralytics' are
+            def __init__(self):
+                self.me = self
+
+        with ai._model("z", "sam", lambda _device: Network()) as network:
+            there = weakref.ref(network)
+        del network
+        assert there() is not None
+        ai.free()
+        assert there() is None
     finally:
         ai.KEEP_LOADED_S = keep
+
+
+def test_told_once():
+    told = []
+    yoloe = SimpleNamespace(set_classes=lambda things, _meaning: told.append(things[0]))
+    weeds, grass = tensor([1.0]), tensor([2.0])
+    for things, meaning in ((["weed"], weeds), (["weed"], weeds), (["grass"], grass), (["weed"], weeds)):
+        ai.look_for(yoloe, things, meaning)
+    assert told == ["weed", "grass", "weed"]
 
 
 def main():
     test_geometry()
     test_memory()
+    test_told_once()
     project = cut(orthophoto("North"))
     training_enhance.make(project.root, project.group, "bicubic", 2)
     project = Project(project.root, project.group)

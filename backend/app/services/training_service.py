@@ -73,6 +73,7 @@ from sqlalchemy.orm import Session
 
 from app import models
 from app.services import band_tiles, crop_service, progress, results_service
+from app.services.storage_service import move
 from app.services.survey_service import flight_outline
 
 log = logging.getLogger(__name__)
@@ -147,6 +148,7 @@ class Source:
     maps: dict[tuple[str, str], Path]  # (kind, layer) -> GeoTIFF
     about: dict  # what dataset.json says of it
     automatic: Callable[[], Line | None] = lambda: None  # its field line when none was chosen
+    crop: str | None = None  # what grows there, where it is known
 
     def line(self) -> Line | None:
         return self._chosen() or self.automatic()
@@ -182,6 +184,7 @@ def flight(db: Session, survey: models.Survey) -> Source:
               for layer, path in crop_service.full_maps(db, survey, sources).items()},
         about={"flight": survey.name, "field": survey.field.name if survey.field else None, "survey_id": survey.id},
         automatic=outline,
+        crop=survey.field.crop_type if survey.field and survey.field.crop_type != "other" else None,
     )
 
 
@@ -666,7 +669,7 @@ def make(source: Source, options: Options) -> list[str]:
                 "shift_px": round(float(np.median(off[layer])), 2) if len(off.get(layer, ())) >= FEWEST else None,
                 "size_bytes": size[key], "options": asdict(each[key])}, indent=2, ensure_ascii=False), encoding="utf-8")
         for key, part in parts.items():
-            os.replace(part, here / names[key])
+            move(part, here / names[key])
     finally:
         for part in parts.values():
             shutil.rmtree(part, ignore_errors=True)

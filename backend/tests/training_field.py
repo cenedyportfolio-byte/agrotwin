@@ -18,6 +18,7 @@ TMP = Path(tempfile.mkdtemp(prefix="agrotwin-training-field-"))
 os.environ["AGROTWIN_DATA_DIR"] = str(TMP / "data")
 os.environ["AGROTWIN_DATABASE_URL"] = f"sqlite:///{TMP}/test.db"
 os.environ["AGROTWIN_EXTERNAL_DATA"] = "false"
+os.environ["AGROTWIN_OLLAMA_BASE_URL"] = "http://127.0.0.1:9"  # nobody: the Ollama of this computer is left alone
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 atexit.register(shutil.rmtree, TMP, ignore_errors=True)
 
@@ -27,10 +28,11 @@ from rasterio import Affine  # noqa: E402
 from rasterio.enums import ColorInterp  # noqa: E402
 
 from app.database import init_db  # noqa: E402
-from app.services import training_orthophotos, training_service  # noqa: E402
+from app.services import ollama, training_orthophotos, training_service  # noqa: E402
 from app.services.training_labels import Picture, Project, Shape  # noqa: E402
 from app.services.training_service import Options, Source  # noqa: E402
 
+ollama.USUAL = ()
 init_db()  # what uses the GPU looks there for a flight's map that needs it
 WIDTH, HIGH, SIDE, GSD = 1300, 1040, 256, 0.02
 UTM, EAST, NORTH = "EPSG:32616", 627_500.0, 3_995_600.0
@@ -70,10 +72,10 @@ def draw() -> np.ndarray:
     return np.dstack([picture.round().astype(np.uint8), there])
 
 
-def write(path: Path, bands: np.ndarray, gsd: float = GSD, crs: str | None = UTM) -> Path:
+def write(path: Path, bands: np.ndarray, gsd: float = GSD, crs: str | None = UTM, **more) -> Path:
     place = Affine.translation(EAST, NORTH) * Affine.scale(gsd, -gsd) if crs else Affine.identity()
     with rasterio.open(path, "w", driver="GTiff", width=bands.shape[2], height=bands.shape[1], count=len(bands), dtype=bands.dtype,
-                       crs=crs, transform=place, compress="deflate") as dst:
+                       crs=crs, transform=place, compress="deflate", **more) as dst:
         if len(bands) == 4:
             dst.colorinterp = (*dst.colorinterp[:3], ColorInterp.alpha)
         dst.write(bands)
@@ -94,7 +96,7 @@ def orthophoto(name: str, nir: bool = True, crs: str | None = UTM) -> Source:
     add(write(TMP / f"{name}.tif", np.moveaxis(picture, -1, 0), crs=crs))
     if nir:
         grey = picture[::2, ::2, 1].astype(np.float32) / 255  # pixels of 4 cm
-        add(write(TMP / f"{name}_NIR.tif", grey[None], GSD * 2), name, "NIR")
+        add(write(TMP / f"{name}_NIR.tif", grey[None], GSD * 2, nodata=0), name, "NIR")
     return training_orthophotos.find(name)
 
 

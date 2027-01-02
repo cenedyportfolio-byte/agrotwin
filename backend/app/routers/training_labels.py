@@ -5,18 +5,19 @@ hand (training_labels) and with AI (training_ai)."""
 
 import functools
 from typing import Annotated
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.orm import Session
 
 from app import auth, schemas
 from app.database import get_db
 from app.routers.training import Where, _source
-from app.services import training_ai, training_enhance, training_jobs, training_labels, training_map
+from app.services import training_ai, training_enhance, training_jobs, training_labels, training_map, training_xany
 from app.services.training_labels import Changed, Labels, Project, Shape
-from app.services.training_service import Source, TrainingProblem
+from app.services.training_service import RGB, Source, TrainingProblem
+from app.services.training_typed import Wish
 from app.services.training_upscale import METHODS
 
 router = APIRouter(prefix="/api/training/{where}/{source_id}", tags=["training"], dependencies=[Depends(auth.require_admin)])
@@ -64,11 +65,12 @@ def get_job(where: Where, source_id: str, group: str, kind: str):
 
 @router.get("/groups/{group}/compare")
 def compare(name: str, method: str, scale: int, x: int = 0, y: int = 0, size: int = Query(256, ge=32, le=384),
-            project: Project = Depends(_project)):
-    """A part of one picture as `method` would make it, to compare (WebP)."""
-    folder = training_enhance.photos(project.root, project.group)
+            layer: str = "RGB", project: Project = Depends(_project)):
+    """A part of one picture of a layer as `method` would make it, to compare (WebP)."""
+    folder = (training_enhance.photos(project.root, project.group) if layer in RGB
+              else training_enhance.source_of(project.root, project.group, layer))
     if folder is None:
-        raise HTTPException(422, "There are no colour photos among these images.")
+        raise HTTPException(422, f"There are no {layer or 'RGB'} images among these.")
     try:
         return Response(training_enhance.compare(folder, name, method, scale, x, y, size), media_type="image/webp", headers=SHORT)
     except TrainingProblem as exc:
@@ -77,14 +79,15 @@ def compare(name: str, method: str, scale: int, x: int = 0, y: int = 0, size: in
 
 @router.post("/groups/{group}/enhance", response_model=schemas.TrainingJobOut, status_code=202)
 def enhance(where: Where, source_id: str, payload: schemas.TrainingEnhanceIn, project: Project = Depends(_project)):
-    """Makes all pictures larger in a set of their own, and puts them together to one map."""
+    """Makes all pictures of these layers larger, each in a set of its own, and puts them together to one map each."""
     try:
-        folder, _ = training_enhance.check(project.root, project.group, payload.method, payload.scale)
+        todo = training_enhance.check(project.root, project.group, payload.method, payload.scale, payload.layers, payload.values)
     except TrainingProblem as exc:
         raise HTTPException(422, str(exc)) from exc
-    return _start("enhance", _key(where, source_id, project.group), ["training_enhance", "training_overviews"], functools.partial(
-        training_enhance.make, project.root, project.group, payload.method, payload.scale, payload.format, payload.quality),
-        "The images could not be enhanced.", uses=[folder], needs_gpu=METHODS[payload.method].model is not None)
+    return _start("enhance", _key(where, source_id, project.group), ["training_enhance"], functools.partial(
+        training_enhance.make, project.root, project.group, payload.method, payload.scale, payload.format, payload.quality,
+        payload.layers, payload.values),
+        "The images could not be enhanced.", uses=[work.folder for work in todo], needs_gpu=METHODS[payload.method].model is not None)
 
 
 # ── the map ──────────────────────────────────────────────────────────────────
@@ -99,7 +102,7 @@ def _map(map_id: str, group: str, source: Source = Depends(_source)) -> dict:
 
 @router.get("/groups/{group}/maps", response_model=list[schemas.TrainingMapLayerOut])
 def list_maps(group: str, source: Source = Depends(_source)):
-    """The orthophoto, and the larger maps put together from enhanced pictures."""
+    """The maps the pictures were cut from, and the larger ones put together from enhanced pictures."""
     return training_map.maps(source, group)
 
 
@@ -110,7 +113,7 @@ def get_tile(zoom: int, column: int, row: int, found: dict = Depends(_map), db: 
     db.close()
     if not -2 <= zoom <= 12:
         raise HTTPException(404, "There is no such zoom")
-    return Response(training_map.tile(found["path"], zoom, column, row, found["scale"], found["left"], found["top"]),
+    return Response(training_map.tile(found["path"], zoom, column, row, found["scale"], found["left"], found["top"], found.get("levels")),
                     media_type="image/webp", headers=FOR_EVER)
 
 
@@ -150,9 +153,11 @@ def get_labels_overview(project: Project = Depends(_project)):
 def get_labels(name: str, project: Project = Depends(_project)):
     try:
         project.picture(name)
+        return _labels_out(name, project.readable(name))
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
-    return _labels_out(name, project.labels(name))
+    except TrainingProblem as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @router.put("/groups/{group}/labels/images/{name}", response_model=schemas.TrainingLabelsOut,
@@ -221,6 +226,32 @@ def _zip(files: list, name: str, db: Session) -> StreamingResponse:
         "Content-Length": str(archive.size), "Content-Disposition": f"attachment; filename*=utf-8''{quote(f'{name}.zip')}"})
 
 
+def _on_this_computer(request: Request) -> bool:
+    """The page is open on the computer AgroTwin runs on."""
+    asked = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""  # the first: as the page's server was asked
+    return urlsplit(f"//{asked}").hostname in ("localhost", "127.0.0.1", "::1")
+
+
+@router.get("/groups/{group}/labels/x-anylabeling", response_model=schemas.TrainingProgramOut)
+def get_x_anylabeling(request: Request, project: Project = Depends(_project)):
+    """Whether the images can be opened in X-AnyLabeling from this page, and how that went."""
+    problem = training_xany.problem()
+    return {"here": _on_this_computer(request), "problem": problem, "missing": problem == training_xany.MISSING,
+            "ended": training_xany.ended(project)}
+
+
+@router.post("/groups/{group}/labels/x-anylabeling", status_code=204)
+def open_x_anylabeling(request: Request, project: Project = Depends(_project), db: Session = Depends(get_db)):
+    """Opens the images with their labels in X-AnyLabeling, on the screen of this computer."""
+    db.close()
+    if not _on_this_computer(request):
+        raise HTTPException(422, "X-AnyLabeling opens on the computer AgroTwin runs on. Open this page there.")
+    try:
+        training_xany.start(project)
+    except TrainingProblem as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 @router.get("/groups/{group}/labels/download")
 def download_labels(project: Project = Depends(_project), db: Session = Depends(get_db)):
     """The labels alone: JSON, YOLO and COCO."""
@@ -257,13 +288,19 @@ def outline(payload: schemas.TrainingOutlineIn, project: Project = Depends(_proj
         raise HTTPException(422, str(exc)) from exc
 
 
+def _wish(payload: schemas.TrainingFindIn, source: Source) -> Wish | None:
+    return Wish(payload.text, payload.ai or "", payload.label, source.crop) if payload.how == "typed" else None
+
+
 @router.post("/groups/{group}/find", response_model=list[schemas.TrainingShape])
-def find(payload: schemas.TrainingFindOneIn, project: Project = Depends(_project), db: Session = Depends(get_db)):
+def find(payload: schemas.TrainingFindOneIn, source: Source = Depends(_source), project: Project = Depends(_project),
+         db: Session = Depends(get_db)):
     """What the AI finds in one picture that has no label yet. Nothing is saved."""
     db.close()
     try:
         project.picture(payload.name)
-        found = training_ai.find(project, payload.name, training_ai.finder(project, payload.how, payload.model), payload.confidence)
+        look = training_ai.finder(project, payload.how, payload.model, _wish(payload, source))
+        found = training_ai.find(project, payload.name, look, payload.confidence)
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
     except TrainingProblem as exc:
@@ -274,12 +311,14 @@ def find(payload: schemas.TrainingFindOneIn, project: Project = Depends(_project
 
 
 @router.post("/groups/{group}/label-all", response_model=schemas.TrainingJobOut, status_code=202)
-def label_all(where: Where, source_id: str, payload: schemas.TrainingFindIn, project: Project = Depends(_project)):
+def label_all(where: Where, source_id: str, payload: schemas.TrainingFindIn, source: Source = Depends(_source),
+              project: Project = Depends(_project)):
     """Looks through all unfinished pictures. What it finds waits for a person to check it."""
+    wish = _wish(payload, source)
     try:
-        training_ai.check_finder(project, payload.how, payload.model)
+        training_ai.check_finder(project, payload.how, payload.model, wish)
     except TrainingProblem as exc:
         raise HTTPException(422, str(exc)) from exc
     return _start("label", _key(where, source_id, project.group), ["training_examples", "training_label"], functools.partial(
-        training_ai.label_all, project, payload.how, payload.confidence, payload.model),
+        training_ai.label_all, project, payload.how, payload.confidence, payload.model, wish),
         "The AI could not label the images.", uses=[project.folder, *(f for f, _ in project.sets)], needs_gpu=True)

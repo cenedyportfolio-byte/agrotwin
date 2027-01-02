@@ -406,11 +406,14 @@ export interface TrainingSet {
 /** The ways to make images larger (backend training_upscale.METHODS). */
 export type EnhanceMethod = "localsr" | "realesrgan" | "bicubic";
 
-/** The file of an AI model Training OP can use (backend training_models). */
+/** The AIs that look for what somebody typed (backend training_typed.NEEDS). */
+export type TypedAi = "sam3" | "vlm" | "vlm_large" | "words";
+
+/** An AI model, or a program, Training OP can use (backend training_models). */
 export interface TrainingModelFile {
-  id: "localsr" | "realesrgan" | "sam" | "yoloe" | "yolo";
+  id: "localsr" | "realesrgan" | "sam" | "yoloe" | TypedAi | "yolo" | "xanylabeling";
   name: string;
-  use: "enhance" | "label" | "train";
+  use: "enhance" | "label" | "words" | "train" | "program";
   about: string;
   file: string;
   url: string;
@@ -423,6 +426,12 @@ export interface TrainingModelFile {
   error: string | null;
   /** Why this computer can't use it. */
   problem: string | null;
+  /** The page of the program it runs in, when that is what is missing. */
+  get: string | null;
+  /** What a person does to get it, where AgroTwin can't download it. */
+  steps: string[];
+  /** Where that person puts the file. */
+  folder: string | null;
 }
 
 /** How far the labels of an image are. check: an AI drew some, and nobody has looked at them yet. */
@@ -473,7 +482,11 @@ export interface TrainingJob extends ProcessingJob {
 /** A map made of these images, or the one they were cut from: where it lies in the orthophoto's pixels. */
 export interface TrainingMapLayer {
   id: string;
+  /** What it shows: RGB, NIR, NDVI ... */
+  layer: string;
+  /** How it was enhanced; null: a map as it is. */
   method: EnhanceMethod | null;
+  /** Its pixels for each one of the orthophoto: 0.5 for a band that is half as fine. */
   scale: number;
   left: number;
   top: number;
@@ -553,10 +566,26 @@ export interface PlantOutline {
 
 /** How the AI looks for weeds. */
 export interface FindSettings {
-  /** similar: to those outlined already; model: with one that was trained here. */
-  how: "similar" | "model";
+  /** similar: to those outlined already; model: with one that was trained here; typed: for what is in `text`. */
+  how: "similar" | "model" | "typed";
   model: string | null;
+  text: string;
+  /** typed: who looks for it. */
+  ai: TypedAi | null;
+  /** typed: the class of what it finds; null: the first one. */
+  label: string | null;
   confidence: number;
+}
+
+/** X-AnyLabeling on the computer AgroTwin runs on (backend training_xany). */
+export interface LabelProgram {
+  /** This page is open on that computer, where the program would open. */
+  here: boolean;
+  problem: string | null;
+  /** The problem: it is not on that computer yet. */
+  missing: boolean;
+  /** What went wrong, when it was opened and ended by itself. */
+  ended: string | null;
 }
 
 /** A model trained here on one's own labels (backend training_learn). */

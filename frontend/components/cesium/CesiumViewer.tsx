@@ -79,7 +79,7 @@ export interface CesiumViewerProps {
   images: SurveyImage[];
   detections: DetectionZone[];
   orthomosaic?: RasterAsset | null;
-  /** Training OP's map of enhanced photos, while it is switched on. */
+  /** Training OP's map of enhanced images, while it is switched on. */
   enhancedMap?: RasterAsset | null;
   ndvi?: RasterAsset | null;
   ndre?: RasterAsset | null;

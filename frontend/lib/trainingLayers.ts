@@ -28,6 +28,16 @@ export function wayName(method: EnhanceMethod | null): string {
   return method ? WAYS[method] : "Enhanced";
 }
 
+/** Measurements, not photos: a band, an index or heights. */
+export function isMeasured(layer: string): boolean {
+  return !["", "RGB", "FALSE_COLOR"].includes(layer);
+}
+
+/** "NIR, LocalSR (AI) 2×": a map or images that were enhanced. */
+export function enhancedName(layer: string, method: EnhanceMethod | null, scale: number | undefined): string {
+  return `${layerName(layer)}, ${wayName(method)} ${scale}×`;
+}
+
 /** "RGB, Green and NIR" */
 export function layerNames(layers: string[]): string {
   return new Intl.ListFormat("en-GB").format(layers.map(layerName)); // no comma before "and"

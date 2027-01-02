@@ -38,7 +38,10 @@ def list_models():
 @router.post("/models/{model_id}/download", response_model=list[schemas.TrainingModelFileOut], status_code=202)
 def download_model(model_id: str = Depends(_known)):
     """Fetches the model's file from where its makers offer it. Nothing is fetched without this."""
-    training_models.download(model_id)
+    try:
+        training_models.download(model_id)
+    except TrainingProblem as exc:
+        raise HTTPException(422, str(exc)) from exc
     return training_models.listing()
 
 
@@ -55,6 +58,8 @@ def delete_model(model_id: str = Depends(_known)):
     training_ai.free()  # Windows does not delete a file that is in use
     try:
         training_models.delete(model_id)
+    except TrainingProblem as exc:
+        raise HTTPException(409, str(exc)) from exc
     except OSError as exc:
         raise HTTPException(409, IN_USE) from exc
 

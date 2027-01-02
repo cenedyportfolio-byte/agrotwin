@@ -7,7 +7,7 @@ import { cn } from "cn";
 import { api } from "@/lib/api";
 import type { ImageLabels, LabelledImage, LabelShape, LabelsOverview, PlantOutline, TrainingImagesId } from "@/lib/types";
 import { Button } from "@/components/ui/button";
-import { NeedsModel, useModelFiles } from "../ModelFiles";
+import { NeedsModel } from "../ModelFiles";
 import { many, shortName, STATES } from "../states";
 import { SELECT } from "../styles";
 import { ClassList } from "./ClassList";
@@ -263,7 +263,6 @@ function ImageEditor({
   };
 
   // ── the outline of a plant, by AI ──
-  const { ready } = useModelFiles();
   const [asking, setAsking] = useState<Point[]>([]);
   const [part, setPart] = useState<"new" | "more" | "less">("new");
   /** The last plant that was clicked on: the label, the places, and the outlines it can have. */
@@ -302,7 +301,7 @@ function ImageEditor({
   const [finds, setFinds] = useState<Shape[]>(() => (start.checked ? [] : shapes.filter((s) => s.ai)));
   const sure = (next: Partial<typeof settings>) => {
     find.change(next);
-    if (next.confidence === undefined || next.how) return; // another model: what was found before stays
+    if (next.confidence === undefined || next.how) return; // it looks for something else: what was found before stays
     const now = bySureness(shapes, finds, settings.confidence, next.confidence);
     setFinds(now.finds);
     if (now.shapes.length !== shapes.length) act({ do: "set", shapes: now.shapes, quiet: true });
@@ -327,7 +326,7 @@ function ImageEditor({
       );
     },
   });
-  const canLook = !look.isPending && !checked && (settings.how === "model" || ready("yoloe"));
+  const canLook = !look.isPending && !checked && find.usable;
 
   // ── keys ──
   const onKey = useEffectEvent((e: KeyboardEvent) => {
@@ -589,11 +588,17 @@ function ImageEditor({
             <section className="space-y-2">
               <h2 className="text-xs font-semibold text-muted-foreground">AI for this image</h2>
               <NeedsModel id="sam">“AI click” goes by colour for now. For exact outlines it needs an AI model that is not on this computer yet.</NeedsModel>
-              <FindHow find={{ ...find, change: sure }} />
+              <FindHow find={{ ...find, change: sure }} classes={classes} onGo={() => canLook && look.mutate()} />
               <Button className="w-full" variant="outline" disabled={!canLook} onClick={() => look.mutate()}>
-                {look.isPending ? <Loader2 className="animate-spin" /> : <ScanSearch />} Find weeds here (S)
+                {look.isPending ? <Loader2 className="animate-spin" /> : <ScanSearch />} Find {settings.how === "typed" ? "it" : "weeds"} here (S)
               </Button>
-              {look.isPending && <p className="text-xs text-muted-foreground">The first time takes up to half a minute.</p>}
+              {look.isPending && (
+                <p className="text-xs text-muted-foreground">
+                  {settings.how === "typed" && find.typed.boxes
+                    ? "It reads the image part by part. This can take a minute, the first time longer."
+                    : "The first time takes up to half a minute."}
+                </p>
+              )}
               {checked && <p className="text-xs text-muted-foreground">This image is done. Click on “Done” at the top to change that first.</p>}
               {look.error && <p className="text-xs text-problem">{look.error.message}</p>}
             </section>

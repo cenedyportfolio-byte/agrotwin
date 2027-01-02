@@ -8,7 +8,7 @@ import { api } from "@/lib/api";
 import type { LabelsOverview, TrainingImagesId, TrainingJob } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { JobPanel, useTrainingJob } from "../JobPanel";
-import { useModelFiles } from "../ModelFiles";
+import { NeedsModel } from "../ModelFiles";
 import { PhotoMap } from "../PhotoMap";
 import { many, STATE_ORDER, STATES } from "../states";
 import { imagesHref, PROJECTS } from "../useImages";
@@ -36,7 +36,7 @@ export function Annotate({ images }: { images: TrainingImagesId }) {
   const overview = useQuery({ queryKey: ["training-labels", ...key], queryFn: () => api.getLabelsOverview(images), refetchInterval });
   const labels = useQuery({ queryKey: ["training-labels-map", ...key], queryFn: () => api.getLabelsOnMap(images), refetchInterval });
   const maps = useQuery({ queryKey: ["training-maps", ...key], queryFn: () => api.listTrainingMaps(images) });
-  const find = useFind(params.get("model"));
+  const find = useFind(overview.data?.classes, params.get("model"));
 
   // the editor is open while the address names an image: going back closes it
   const openedHere = useRef(false);
@@ -158,7 +158,6 @@ function AiHelp({
   onChanged: () => void;
 }) {
   const qc = useQueryClient();
-  const { ready } = useModelFiles();
   const { counts, classes } = overview;
   const { settings } = find;
   const start = useMutation({
@@ -168,18 +167,26 @@ function AiHelp({
   const drop = useMutation({ mutationFn: () => api.dropAiLabels(images), onSettled: onChanged });
   const finish = useMutation({ mutationFn: () => api.finishLabels(images), onSettled: onChanged });
   const examples = classes.some((c) => c.shapes > 0);
-  const usable = settings.how === "model" || (ready("yoloe") && examples);
+  const usable = find.usable && (settings.how !== "similar" || examples);
   const todo = overview.images.length - counts.done;
+  const able = usable && !busy && !start.isPending && todo > 0;
   const { found, with_finds, images: seen } = job?.result ?? {};
   return (
     <section className="space-y-3 rounded-xl border border-border bg-surface p-4">
       <h2 className="text-sm font-semibold">Let the AI help</h2>
       <p className="text-xs text-muted-foreground">
-        Outline a few weeds yourself, in two or three images. The AI then looks for more of them in all the others. Nothing it
-        marks counts until you have checked it.
+        {settings.how === "similar"
+          ? "Outline a few weeds yourself, in two or three images. The AI then looks for more of them in all the others."
+          : settings.how === "typed"
+            ? "Type what the AI should find. It then looks for it in all images that are not done. Try it in one image first: open one, and press S."
+            : "Your model looks for what it has learned in all images that are not done."}{" "}
+        Nothing it marks counts until you have checked it.
       </p>
-      <FindHow find={find} />
-      <Button className="w-full" variant="outline" disabled={!usable || busy || start.isPending || todo === 0} onClick={() => start.mutate()}>
+      <FindHow find={find} classes={classes} />
+      {settings.how === "typed" && find.typed.boxes && find.usable && (
+        <NeedsModel id="sam">This AI marks weeds with boxes. With SAM 2.1 you get their outlines.</NeedsModel>
+      )}
+      <Button className="w-full" variant="outline" disabled={!able} onClick={() => start.mutate()}>
         {busy || start.isPending ? <Loader2 className="animate-spin" /> : <ScanSearch />} Look through {many(todo, "image")}
       </Button>
       {settings.how === "similar" && !examples && (
@@ -191,7 +198,7 @@ function AiHelp({
         <p className="text-xs">
           {Number(found)
             ? `The AI looked through ${many(Number(seen), "image")} and marked ${many(Number(found), "plant")} in ${with_finds} of them. Check them: their squares are orange.`
-            : `The AI looked through ${many(Number(seen), "image")} and found nothing it was sure of. Move the slider to the left and try again, or outline a few more weeds first.`}
+            : `The AI looked through ${many(Number(seen), "image")} and found nothing it was sure of. Move the slider to the left and try again, or ${settings.how === "typed" ? "type it in other words" : "outline a few more weeds first"}.`}
         </p>
       )}
       {(counts.check > 0 || counts.started > 0) && !busy && (

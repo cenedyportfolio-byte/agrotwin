@@ -4,7 +4,7 @@ this computer in the place of the real ones:
 - a file arrives whole, also when the connection breaks, or the server can't go on from the middle
 - only the expected file is used; a wrong or damaged one is refused
 - a download can be stopped, and goes on later where it stopped
-- a file can be copied into the folder by hand
+- a file can be copied into the folder by hand, and SAM 3's must be
 - what is said when a package is missing or too old
 
 Run (from backend/):  python -m tests.test_training_models
@@ -76,9 +76,32 @@ def fetch(model_id: str, path: str) -> dict:
 
 def test_catalogue():
     for model in m.CATALOGUE.values():
-        assert model.url.startswith("https://github.com/") and model.url.endswith(model.file) and len(model.sha256) == 64
-        assert model.licence and model.credit and model.size > 1_000_000 and model.use in ("enhance", "label", "train")
+        assert model.licence and model.credit and model.use in ("enhance", "label", "words", "train", "program")
+        if model.needs == "ollama":
+            assert ":" in model.file and not model.sha256 and not model.steps
+        elif model.steps:  # a person gets it
+            assert not model.sha256 and model.url.startswith("https://")
+        else:
+            assert model.url.startswith("https://github.com/") and model.url.endswith(model.file) and len(model.sha256) == 64
+            assert model.size > 1_000_000
     assert {x["state"] for x in m.listing()} == {"missing"} and not any(m.ready(i) for i in m.CATALOGUE)
+
+
+def test_by_hand():
+    """SAM 3: where to put the file is said, and it is taken as it is."""
+    asked.clear()
+    now = state("sam3")
+    assert len(now["steps"]) == 4 and now["folder"] == str(m.folder()) and now["url"] == m.SAM3_PAGE
+    assert "says how you get it" in raises(m.TrainingProblem, m.need, "sam3")
+    assert "can't download SAM 3" in raises(m.TrainingProblem, m.download, "sam3") and state("sam3")["state"] == "missing"
+    m.CATALOGUE["sam3"] = dataclasses.replace(m.CATALOGUE["sam3"], size=len(FILE))
+    path = m.folder() / "sam3.pt"
+    path.write_bytes(FILE[:1000])  # still being copied
+    assert state("sam3")["state"] == "damaged" and not m.ready("sam3")
+    path.write_bytes(FILE + b"newer")
+    assert m.ready("sam3") and m.need("sam3") == path and not asked
+    m.delete("sam3")
+    assert state("sam3")["state"] == "missing"
 
 
 def test_unasked():
@@ -180,6 +203,7 @@ def main():
     test_refused()
     test_stopped()
     test_damaged()
+    test_by_hand()
     test_packages()
     print("training models: all checks passed")
 

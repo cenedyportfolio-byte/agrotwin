@@ -29,6 +29,7 @@ import type {
   FindSettings,
   ImageLabels,
   LabelClass,
+  LabelProgram,
   LabelShape,
   LabelsOnMap,
   LabelsOverview,
@@ -189,7 +190,7 @@ async function saveLabels(
 /** A part of an image, enlarged with `method`: as a picture's address. */
 async function compareWays(
   images: TrainingImagesId,
-  part: { name: string; method: EnhanceMethod; scale: number; x: number; y: number; size: number },
+  part: { layer: string; name: string; method: EnhanceMethod; scale: number; x: number; y: number; size: number },
 ): Promise<string> {
   const res = await fetch(`${imagesUrl(images)}/compare?${new URLSearchParams(Object.entries(part).map(([k, v]) => [k, String(v)]))}`);
   if (!res.ok) throw new ApiError((await res.json().catch(() => null))?.detail ?? `Not possible (${res.status})`, res.status);
@@ -453,8 +454,9 @@ export const api = {
   getImagesJob: (images: TrainingImagesId, kind: "enhance" | "label") =>
     request<TrainingJob | null>(`${imagesUrl(images)}/jobs/${kind}`),
   compareWays,
-  enhanceImages: (images: TrainingImagesId, method: EnhanceMethod, scale: number) =>
-    postJson<TrainingJob>(`${imagesUrl(images)}/enhance`, { method, scale }),
+  /** `values`: of bands and indices also TIFF files with what was measured. */
+  enhanceImages: (images: TrainingImagesId, ask: { layers: string[]; method: EnhanceMethod; scale: number; values: boolean }) =>
+    postJson<TrainingJob>(`${imagesUrl(images)}/enhance`, ask),
   listTrainingMaps: (images: TrainingImagesId) => request<TrainingMapLayer[]>(`${imagesUrl(images)}/maps`),
   trainingMapTileUrl: (images: TrainingImagesId, map: TrainingMapLayer, zoom: number, column: number, row: number) =>
     `${imagesUrl(images)}/maps/${encodeURIComponent(map.id)}/tiles/${zoom}/${column}/${row}?v=${map.version}`,
@@ -482,6 +484,10 @@ export const api = {
     request<{ changed: number }>(`${imagesUrl(images)}/labels/ai`, { method: "DELETE" }),
   getLabelsOnMap: (images: TrainingImagesId) => request<LabelsOnMap>(`${imagesUrl(images)}/labels/map`),
   importLabels,
+  getLabelProgram: (images: TrainingImagesId) => request<LabelProgram>(`${imagesUrl(images)}/labels/x-anylabeling`),
+  /** Opens the images and their labels in X-AnyLabeling, on the screen of the computer AgroTwin runs on. */
+  openLabelProgram: (images: TrainingImagesId) =>
+    request<void>(`${imagesUrl(images)}/labels/x-anylabeling`, { method: "POST" }),
   labelsZipUrl: (images: TrainingImagesId) => `${imagesUrl(images)}/labels/download`,
   datasetZipUrl: (images: TrainingImagesId, set: string, valPercent: number, boxes: boolean) =>
     `${imagesUrl(images)}/dataset?${new URLSearchParams({ set, val_percent: String(valPercent), boxes: String(boxes) })}`,

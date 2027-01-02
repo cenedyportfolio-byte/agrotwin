@@ -224,7 +224,7 @@ export default function DigitalTwinPage({ params }: { params: Promise<{ id: stri
     () => selectViewerAssets(assets, (assetId) => api.assetPreviewUrl(surveyId as string, assetId)),
     [assets, surveyId]
   );
-  // Training OP's maps of enhanced photos; ?enhanced=<set> switches one on
+  // Training OP's maps of enhanced images; ?enhanced=<set> switches one on
   const enhancedMaps = useEnhancedMaps(surveyId, useMe().isAdmin);
   const [enhancedId, setEnhancedId] = useState(searchParams.get("enhanced"));
   const enhancedMap = enhancedMaps.find((m) => m.id === enhancedId) ?? null;

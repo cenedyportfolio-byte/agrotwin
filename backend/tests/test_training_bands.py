@@ -150,6 +150,7 @@ def flight(db, name: str, turn: float = 0.0, off: dict | None = None, hole: dict
 def make(db, survey, options) -> dict[str, Path]:
     """The folders by their name, without the flight's name they all begin with."""
     source = training_service.flight(db, survey)
+    assert source.crop == survey.field.crop_type == "soybean"  # the typed search says it to the AI
     said = training_service.estimate(source, *training_service.check(source, options), options)
     names = training_service.make(source, options)
     assert names == said["folders"]
@@ -316,6 +317,10 @@ def test_heights(db):
     survey = flight(db, "heights")
     about = {m["layer"]: m["grid"] for m in training_service.maps(training_service.flight(db, survey))}
     assert about == {"RGB": "RGB", **dict.fromkeys(OTHERS, "RGB"), "DSM": "DSM"}
+    crops = []  # what the AI that looks for weeds is told
+    for survey.field.crop_type in ("other", "soybean"):
+        crops.append(training_service.flight(db, survey).crop)
+    assert crops == [None, "soybean"]
     options = Options(layer="DSM", tile_px=64, area="full")
     folders = make(db, survey, options)
     assert list(folders) == ["DSM", "DSM_TIF"] and info(folders["DSM"])["group"] == f"{survey.results_folder}_DSM"

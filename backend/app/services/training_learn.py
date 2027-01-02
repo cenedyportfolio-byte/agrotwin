@@ -39,7 +39,7 @@ import numpy as np
 
 from app.config import BACKEND_DIR
 from app.services import gpu, training_ai, training_jobs, training_labels, training_models, training_service
-from app.services.storage_service import write_atomic
+from app.services.storage_service import move, write_atomic
 from app.services.training_labels import Project, Shape, yolo_lines
 from app.services.training_service import IMAGES, RGB, TrainingProblem
 
@@ -316,7 +316,7 @@ def learn(name: str, projects: list[Project], wanted: dict, rounds: int, origin:
             shutil.copyfile(work / "run" / "weights" / WEIGHTS, new / WEIGHTS)
             (new / ABOUT).write_text(json.dumps(about, indent=2, ensure_ascii=False), encoding="utf-8")
             new.chmod(0o755)
-            new.rename(folder)
+            move(new, folder)
         finally:
             shutil.rmtree(new, ignore_errors=True)
     log.info("training: model %s, %d rounds, %.0f s", name, found["rounds"], time.monotonic() - began)

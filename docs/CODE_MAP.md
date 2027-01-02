@@ -90,7 +90,7 @@ AgroTwin turns drone photos of a crop field into maps, crop-health results and a
 Two outside programs help:
 
 - **OpenDroneMap** makes the detailed map. It runs in Docker on the NVIDIA GPU.
-- **Ollama** runs a local AI model that writes the Ask AI answers. It is optional.
+- **Ollama** runs a local AI model that writes the Ask AI answers, and Training OP's Qwen3-VL (3.29). It is optional.
 
 How a click reaches the code:
 
@@ -658,21 +658,22 @@ Where the memory is read: on Windows with `GlobalMemoryStatusEx`; on Linux from 
 
 ### 3.28 Training OP: enhancing the images, and their map
 
-**What it does.** Makes the cut photos 2 or 4 times larger and clearer with an open-source AI that runs on this computer, and puts them together again to one larger map. It is there to see small weeds better, and to try whether a model learns more from such images. The orthophoto and the images that are there are only read.
+**What it does.** Makes the cut images 2 or 4 times larger and clearer with an open-source AI that runs on this computer, and puts them together again to one larger map of each kind. It is there to see small weeds better, and to try whether a model learns more from such images. The admin chooses the maps: the photos, the bands, the indices, or all of them. The orthophoto and the images that are there are only read.
 
 - **Three ways** (`training_upscale.METHODS`): LocalSR (fast, stays close to the photo; also without a GPU, slowly, where PyTorch is installed), Real-ESRGAN (sharper to look at, but it paints details that are not in the photo; about 12 times slower; needs a GPU), and normal enlarging (bicubic), which adds nothing. Both networks make an image 4 times larger; for 2 times that is halved again.
 - **Compare first:** on the page, click on a place of an image to see that part as it is, enlarged normally, and by each AI that is on the computer. Nothing is saved.
-- **Only photos.** Bands and vegetation indices hold measurements, which a network that paints would falsify.
-- **The result** is a set like the others: `<orthophoto>_RGB_LocalSR_x2/` with the same images under the same names, and `stitched.tif`, all of them in one map with coordinates. An image shows the same ground as the one it was made from, so the labels fit both (3.29). The folder shows up only when it is complete.
+- **Bands and indices stay what was measured** (`Enlarger.values`): of each pixel, the mean of the small pixels made of it is its own value, and the network only says how it is spread over them. So they can be enhanced with LocalSR or in the normal way. Real-ESRGAN paints details of its own, and is refused for them (`Method.paints`).
+- **Also with the values:** on request, a band or an index gets a second set, as TIFF with the numbers (`<orthophoto>_NDVI_TIF_LocalSR_x2/`), next to the pictures for looking and labelling.
+- **The result** is a set like the others for each map: `<orthophoto>_RGB_LocalSR_x2/` with the same images under the same names, and `stitched.tif`, all of them in one map with coordinates. An image shows the same ground as the one it was made from, so the labels fit both (3.29), and all maps enlarged as many times fit on each other. A folder shows up only when it is complete; when the job is stopped, those that are complete stay.
 - **No lines between the images:** the network also sees what lies around an image, from the images next to it (`Pictures.read`, `Enlarger.around`).
-- **The page Map** shows the enhanced map beside the orthophoto, with a line to drag between them, the squares of the images and the labels. Its tiles are drawn when somebody looks (`training_map.tile`), in the orthophoto's own pixels, so a map without coordinates works too.
-- **In the Digital Twin**, the enhanced map of a flight is a layer of its own over the photo map, "Enhanced: LocalSR (AI) 2×" (admins). It is for looking only: crop health is measured on the original.
+- **The page Map** shows an enhanced map beside the one it was made from, with a line to drag between them, the squares of the images and the labels. Its tiles are drawn when somebody looks (`training_map.tile`), in the orthophoto's own pixels, so a map without coordinates works too. A band or an index has the same black and white as in the cut images (`levels`), so that both sides can be compared.
+- **In the Digital Twin**, each enhanced map of a flight is a layer of its own over the map, such as "Enhanced: LocalSR (AI) 2×" or "Enhanced: NIR, LocalSR (AI) 2×" (admins). It is for looking only: crop health is measured on the original.
 
 | Part | Code |
 |---|---|
 | Pages (admins) | `frontend/app/training/enhance/page.tsx` with `components/training/Enhance.tsx`; `frontend/app/training/map/page.tsx` with `MapCompare.tsx` and `PhotoMap.tsx` (the map itself, drawn on a canvas). Which images a page works on: `ImagesChooser.tsx`, `useImages.ts`. |
-| Enlarging one image | `backend/app/services/training_upscale.py`: `Enlarger`, `enlarge_plainly`. The network of LocalSR: `training_pulse.py` (by Hermes Reisner, MIT licence, unchanged). |
-| All images, and the map of them | `backend/app/services/training_enhance.py`: `compare`, `check`, `make`, `Pictures`, `_one_map` |
+| Enlarging one image | `backend/app/services/training_upscale.py`: `Enlarger`, `Enlarger.values` (bands and indices), `enlarge_plainly`. The network of LocalSR: `training_pulse.py` (by Hermes Reisner, MIT licence, unchanged). |
+| All images, and the map of them | `backend/app/services/training_enhance.py`: `compare`, `check`, `make`, `layers`, `source_of`, `Pictures`, `_write_values`, `_one_map` |
 | Tiles | `backend/app/services/training_map.py`: `maps`, `tile`; `web_meta` and `web_tile` for the Digital Twin |
 | In the Digital Twin | `frontend/lib/enhancedMaps.ts`, `frontend/app/fields/[id]/digital-twin/page.tsx`, `enhancedMap` in `components/cesium/CesiumViewer.tsx`, `LayerControls.tsx` and `SurveyImageryLayer.tsx` |
 | API routes (admins) | `backend/app/routers/training_labels.py`, listed in 6.1 |
@@ -686,38 +687,49 @@ Where the memory is read: on Windows with `GlobalMemoryStatusEx`; on Linux from 
 - **AI outline:** click on a plant, and its outline is proposed (`training_ai.outline`): by SAM 2.1 when that model is there, else by the green around the click. Shift + click adds a part, a right click takes one away, and a box drawn around it catches a large plant. When it isn't clear what is meant - a leaf or the plant - the keys + and − make the outline larger or smaller.
 - **One label for all maps:** a label belongs to a square of the field. The editor can show the photo, the enhanced photo, each band and each index of the same square, and the label lies on the plant in all of them. Its corners are kept in the pixels of the image as it was cut; for an enhanced image they are multiplied (`_scaled`).
 - **Done:** an image counts when a person says "Done", also when there is no weed in it. Only those get into YOLO and COCO: an image nobody looked at would teach a model that there is nothing in it.
-- **The AI looks for more** (`label_all`, `find`): for plants like those that are outlined (YOLOE-26, `Similar`), or with a model that was trained here (`Trained`). Its finds are shown apart ("To check"), never replace what a person drew, and count only after "Done". YOLOE finds plants well, but can't tell a weed from the crop; so the finds are weighed by the colour and texture of their leaves against the other plants in the outlined images (`_Leaves`).
+- **The AI looks for more** (`label_all`, `find`): for plants like those that are outlined (YOLOE-26, `Similar`), for what somebody types (`training_typed.Typed`), or with a model that was trained here (`Trained`). Its finds are shown apart ("To check"), never replace what a person drew, and count only after "Done". YOLOE finds plants well, but can't tell a weed from the crop; so the finds are weighed by the colour and texture of their leaves against the other plants in the outlined images (`_Leaves`).
+- **Typing what to look for**, such as "find weeds" (`training_typed`). One of these AIs does it, and the admin chooses which:
+  - **Qwen3-VL** (4B or 8B), an AI that reads and sees (VLM), in Ollama. It answers with boxes; SAM 2.1 then draws the outlines when it is there. The question names what is wanted, and says how weeds differ from the crop and that they aren't everywhere (`Typed._question`): without that it drew one box round the whole picture. What is typed in other letters than English ones is quoted in the question as it is. How sure it is of a box comes from the numbers it writes and from the box's place in the answer, because what it sees best comes first (`_boxes`, `_by_place`). The answer is ended when nothing sure enough can follow, or when the model only repeats itself (`_is_stuck`).
+  - **SAM 3** outlines by itself what a few English words name (`training_sam3`).
+  - **YOLOE-26** with "Words for YOLOE-26", the part that understands English words. It hardly knows the word "weed", so it is told others for it, and rows of the crop as what isn't wanted (`SAME_AS`, `CROP_ROW`).
+
+  SAM 3 and YOLOE take names of things, so these are taken out of the sentence (`asked_for`): "find the weeds, not the soybeans" looks for "weeds", and leaves out what looks more like "soybeans". The field's crop counts as not wanted when somebody asks for weeds, and a find without green leaves loses its sureness then: these AIs also take heaps of straw and bare soil for weeds (`_less_sure_without_green`). An image is looked at in parts that share an edge, each of them enlarged, because small weeds are seen better so. Finds get the class chosen under "Mark it as". How much they find is in the [README](../README.md) ("AI models of Training OP").
 - **Saved by itself** a moment after each change. When somebody else or the AI changed the same image meanwhile, both are kept (`revision`, `Changed`; `saver.ts`).
-- **The files** are in `<orthophoto>_Labels/` next to the images: `json/` (the form of X-AnyLabeling and LabelMe; these count), and written from them `yolo/`, `coco.json` and `classes.txt`. The folder can be worked on in X-AnyLabeling, too. What AgroTwin doesn't know in its files stays as it is.
+- **A label file that can't be read** (damaged, or the disk has a problem) is not taken for an image without labels: the editor says so and names the file, and nothing is written over it (`Labels.broken`, `Project.readable`).
+- **The files** are in `<orthophoto>_Labels/` next to the images: `json/` (the form of X-AnyLabeling and LabelMe; these count), and written from them `yolo/`, `coco.json` and `classes.txt`. What AgroTwin doesn't know in these files stays as it is.
+- **In X-AnyLabeling** (`training_xany`): "Open in X-AnyLabeling" starts that program with the same images and the same JSON files, so nothing is copied. What was changed there is on the page when its window is active again, and YOLO's and COCO's files are written anew (`Project.catch_up`). It opens on the screen of the computer AgroTwin runs on, so the button is only on a page that is open there. Used is the one downloaded on the page AI models, else one that is installed. On Windows the download is its setup, which the first press runs. When the program ends by itself, the page says so, with the last line of its messages (`ended`). On Linux it gets the system's own C++ library when that is newer than the one it brings along: else it can't use the graphics driver (`_newer_cpp`).
 - **Download:** the labels alone, or a dataset: the finished images of one map with their labels as YOLO (polygons or boxes), COCO and JSON, split into images to train and to test with (`dataset`). The test images are whole patches of the field (`split`), because an image next to a training image shows the same plants.
 - **Import:** labels from X-AnyLabeling, LabelMe, YOLO (with `classes.txt`) and COCO, also as a ZIP (`bring_in`).
 - The labels stay when the images are deleted, and belong to them again when the same images are cut again.
 
 | Part | Code |
 |---|---|
-| Page (admins) | `frontend/app/training/annotate/page.tsx`, and in `frontend/components/training/annotate/`: `Annotate.tsx` (the overview, the AI run), `Editor.tsx` (one image), `Stage.tsx` (the drawing on it), `EditorParts.tsx` (its tools and lists), `ClassList.tsx`, `FindHow.tsx`, `LabelFiles.tsx` (download, import), `saver.ts`, `shapes.ts`, `geometry.ts` |
+| Page (admins) | `frontend/app/training/annotate/page.tsx`, and in `frontend/components/training/annotate/`: `Annotate.tsx` (the overview, the AI run), `Editor.tsx` (one image), `Stage.tsx` (the drawing on it), `EditorParts.tsx` (its tools and lists), `ClassList.tsx`, `FindHow.tsx` and `useFind.ts` (what the AI looks for, and with which model), `LabelFiles.tsx` (download, import, X-AnyLabeling), `saver.ts`, `shapes.ts`, `geometry.ts` |
 | The labels | `backend/app/services/training_labels.py`: `Project`, `Shape`, `Labels`, `yolo_lines`, `coco`, `split`, `dataset`, `bring_in`, `without_doubles` |
-| With AI | `backend/app/services/training_ai.py`: `outline`, `find`, `label_all`, `Similar`, `Trained`, `_Leaves`. The models leave the graphics card when nobody used them for 5 minutes (`KEEP_LOADED_S`). |
+| What somebody types | `backend/app/services/training_typed.py`: `Wish`, `asked_for`, `check`, `Typed`; `training_sam3.py`: `Sam3`; `ollama.py`: `look`; `clip_words.py`: `numbers` (splits words as SAM 3 and YOLOE know them; the list of pieces is `backend/app/assets/clip_words.txt.gz`) |
+| In X-AnyLabeling | `backend/app/services/training_xany.py`: `problem`, `start`, `ended` |
+| With AI | `backend/app/services/training_ai.py`: `outline`, `find`, `label_all`, `Similar`, `Trained`, `_Leaves`. The models leave the graphics card when nobody used them for 5 minutes (`KEEP_LOADED_S`), or when something else needs it (`free`). YOLOE is told what to look for only when that changes (`look_for`), because Ultralytics copies the whole model each time. |
 | API routes (admins) | `backend/app/routers/training_labels.py`, listed in 6.1 |
-| Tests | `backend/tests/test_training_labels.py`, `test_training_ai.py`, `test_training_routes.py`; with the real networks: `test_training_networks.py` |
+| Tests | `backend/tests/test_training_labels.py`, `test_training_ai.py`, `test_training_typed.py`, `test_training_xany.py`, `test_training_routes.py`; with the real networks: `test_training_networks.py` |
 
 ### 3.30 Training OP: AI models, jobs and training
 
-**What it does.** The page AI models fetches the open-source models the other pages use. The page Train a model makes a YOLO model from the finished images, which then labels the rest.
+**What it does.** The page AI models fetches the models the other pages use, and the program X-AnyLabeling. The page Train a model makes a YOLO model from the finished images, which then labels the rest.
 
-- **Nothing is fetched by itself.** AgroTwin works without the models, and without internet once they are there. A file is downloaded when an admin presses Download, from its makers' page on GitHub, in the version named in `training_models.CATALOGUE`. It is used only when its SHA-256 is the expected one. A broken download goes on where it stopped. On a computer without internet the file can be copied into `data/models/training/` by hand. The licences are in the [README](../README.md) ("AI models of Training OP").
-- **What they need:** PyTorch and, for all but the two that enhance, Ultralytics 8.4 or newer. `setup.sh` and `setup.ps1` install both; on a computer set up before this was added, run setup once more. The page says so where something is missing (`package_problem`).
+- **Nothing is fetched by itself.** AgroTwin works without the models, and without internet once they are there. A file is downloaded when an admin presses Download, from its makers' page on GitHub, in the version named in `training_models.CATALOGUE`. It is used only when its SHA-256 is the expected one. A broken download goes on where it stopped. On a computer without internet the file can be copied into `data/models/training/` by hand.
+- **Two kinds are different.** Qwen3-VL is fetched, kept and run by Ollama (`ollama.pull`; 5.8). SAM 3 is given by Meta to everybody in person, so the page shows how to get it (`ModelFile.steps`) and where to put it; `training_sam3` looks whether the file holds SAM 3. The licences are in the [README](../README.md) ("AI models of Training OP").
+- **What they need:** PyTorch and, for all but the two that enhance, Ultralytics 8.4 or newer. `setup.sh` and `setup.ps1` install both; on a computer set up before this was added, run setup once more. Qwen3-VL needs only Ollama, and X-AnyLabeling brings along what it needs. The page says so where something is missing (`package_problem`).
 - **Training** (`training_learn`): starts from YOLO26n-seg, on the finished images of one or more orthophotos. Small parts of large images are used when the graphics card has little memory (`SIDES`), and as many images at once as fit in it. A fifth of the images, in whole patches of the field, is kept back to test the model. The page shows how many weeds it found there and how many of its finds were right, and says when the test was too small to mean much.
 - **As a process of its own:** it gives back all memory at its end, and can be stopped at any time. It ends by itself when AgroTwin does.
 - **The model** is in `data/models/training/<name>/`: `best.pt`, for Ultralytics YOLO on any computer, and `model.json`, which says what it learned from. It only looks at images of the kind it knows, and sees them as large as those (`Trained`).
-- **One job at a time** (`training_jobs`): enhancing, labelling and training wait in line, and can be stopped on the page. Cutting has a line of its own. **The map of a flight goes first:** these jobs wait while one is made, and `job_runner` begins it only when they have given the GPU's memory back (`make_room`), because the crop-health maps get finer with more free memory. A training is ended for that time, and goes on from its last round. Clicks on the Annotate page are worked out by the processor meanwhile. With 12 GB of GPU memory or more, the jobs also run beside OpenDroneMap, and leave 6 GB of it free (`gpu_room`); they then wait only for the quick map and for the steps after OpenDroneMap.
+- **One job at a time** (`training_jobs`): enhancing, labelling and training wait in line, and can be stopped on the page. Cutting has a line of its own. **The map of a flight goes first:** these jobs wait while one is made, and `job_runner` begins it only when they have given the GPU's memory back (`make_room`), because the crop-health maps get finer with more free memory. Ollama is told to unload Qwen3-VL as well (`training_typed.unload`). A training is ended for that time, and goes on from its last round. Clicks on the Annotate page are worked out by the processor meanwhile. With 12 GB of GPU memory or more, the jobs also run beside OpenDroneMap, and leave 6 GB of it free (`gpu_room`); they then wait only for the quick map and for the steps after OpenDroneMap.
 - **While a job works with images**, they, their flight, its field and its farmer's account can't be deleted (`check_unused`).
 - A restart of the backend ends these jobs and forgets them; nothing half-made is left.
 
 | Part | Code |
 |---|---|
 | Pages (admins) | `frontend/app/training/learn/page.tsx` with `components/training/Learn.tsx`; `frontend/app/training/models/page.tsx` with `ModelFiles.tsx`; a running job: `JobPanel.tsx` |
-| The model files | `backend/app/services/training_models.py`: `CATALOGUE`, `listing`, `download`, `cancel`, `need`, `delete`, `package_problem` |
+| The model files | `backend/app/services/training_models.py`: `CATALOGUE`, `listing`, `download`, `cancel`, `need`, `delete`, `package_problem`; those in Ollama: `ollama.py`: `pull`, `delete` |
 | Jobs | `backend/app/services/training_jobs.py`: `start`, `stop`, `report`, `check_unused`; who gets the GPU: `flight_on_gpu`, `make_room`, `gpu_room` |
 | Training | `backend/app/services/training_learn.py`: `check`, `learn`, `_Set` (the images and labels as YOLO wants them), `_in_own_process`, `_main` (the process), `models`, `model`, `delete` |
 | API routes (admins) | `backend/app/routers/training_models.py`, listed in 6.1 |
@@ -785,7 +797,7 @@ Start every command in the project folder, unless the step says otherwise.
 | Node.js | 20 or newer, with npm | The web app |
 | NVIDIA driver | `nvidia-smi` must work | Processing on the GPU. Without it, everything runs on the CPU, more slowly. |
 | Docker Engine and the NVIDIA Container Toolkit (on Windows, Docker Desktop) | — | Detailed maps (optional, 5.7) |
-| Ollama | — | Ask AI with a local AI model (optional, 5.8) |
+| Ollama | — | Ask AI with a local AI model, and Training OP's Qwen3-VL (optional, 5.8) |
 | CUDA Toolkit | The major version of the PyTorch build (12.x for `cu128`) | Only Gaussian splats, which are made by hand (3.17) |
 
 Disk space: PyTorch with its GPU libraries is a download of several GB, and the OpenDroneMap image is about 9 GB. The photos and maps need room too.
@@ -974,6 +986,8 @@ export AGROTWIN_OLLAMA_BASE_URL=http://<that machine's address>:11434
 ```
 
 Without Ollama, Ask AI still answers, from a built-in template. It does the same for a flight without crop-health results yet.
+
+Training OP's Qwen3-VL (3.29) runs in the same Ollama. It is downloaded on the page AI models, not here. Ask AI doesn't take it for its answers while another model is there.
 
 ### 5.9 Your first flight
 
@@ -1213,7 +1227,7 @@ Access rules: the `fields`, `surveys` and `analysis` routes need a signed-in use
 | Route | Function | Feature |
 |---|---|---|
 | `GET {images}/jobs/{kind}` | `get_job` | 3.30 |
-| `GET {images}/compare?name=&method=&scale=` | `compare` | 3.28 |
+| `GET {images}/compare?name=&layer=&method=&scale=` | `compare` | 3.28 |
 | `POST {images}/enhance` | `enhance` | 3.28 |
 | `GET {images}/maps` | `list_maps` | 3.28 |
 | `GET {images}/maps/{map_id}/tiles/{zoom}/{column}/{row}` | `get_tile` | 3.28 |
@@ -1228,6 +1242,8 @@ Access rules: the `fields`, `surveys` and `analysis` routes need a signed-in use
 | `GET {images}/labels/map` | `get_labels_on_map` | 3.29 |
 | `POST {images}/labels/import` | `import_labels` | 3.29 |
 | `GET {images}/labels/download` | `download_labels` | 3.29 |
+| `GET {images}/labels/x-anylabeling` | `get_x_anylabeling` | 3.29 |
+| `POST {images}/labels/x-anylabeling` | `open_x_anylabeling` | 3.29 |
 | `GET {images}/dataset?set=&val_percent=&boxes=` | `download_dataset` | 3.29 |
 | `POST {images}/outline` | `outline` | 3.29 |
 | `POST {images}/find` | `find` | 3.29 |
@@ -1280,6 +1296,7 @@ Services in `backend/app/services/`:
 | `band_tiles.py` | Training OP: the bands and indices enlarged to the RGB map's pixels, and how far off they lie. | 3.27 |
 | `boundary_file_service.py` | The field outline from a flight-plan file (KMZ, KML) or a GeoJSON file. | 3.5, 3.27 |
 | `camera_model.py` | Camera lens model, rotations and surface model, on the GPU. | 3.10 |
+| `clip_words.py` | Training OP: splits English words as SAM 3 and YOLOE were taught them. | 3.29 |
 | `county_service.py` | The US county of a position. | 3.20 |
 | `crop_service.py` | Copies of the maps cut along the field outline, for datasets. | 3.10 |
 | `detector_service.py` | Where trained detector models plug in. | 3.13 |
@@ -1301,6 +1318,7 @@ Services in `backend/app/services/`:
 | `multispectral_service.py` | NDVI, NDRE, GNDVI and band calibration. | 3.10 |
 | `notify_service.py` | E-mail when a map is ready. | 3.22 |
 | `odm_service.py` | The detailed map with OpenDroneMap. | 3.9 |
+| `ollama.py` | Talks to Ollama: which models it has, fetching one, questions about a picture. | 3.29, 3.30 |
 | `orthomosaic_service.py` | Map bounds and preview pictures. | 3.14 |
 | `pointcloud_service.py` | Point clouds to 3D Tiles. | 3.16 |
 | `processing_service.py` | Job states, steps and the processing pipelines. | 3.8, 3.9, 3.19 |
@@ -1310,7 +1328,7 @@ Services in `backend/app/services/`:
 | `results_service.py` | Names each flight's results folder and says where its maps are. | 6.6 |
 | `satellite_service.py` | Sentinel-2 greenness over the season. | 3.20 |
 | `soil_service.py` | The USDA soil under the field. | 3.20 |
-| `storage_service.py` | Files on disk: safe writes, paths, thumbnails. | 3.6, 3.23 |
+| `storage_service.py` | Files on disk: safe writes, paths, thumbnails. `move` renames, and on Windows tries again while another program holds the file. | 3.6, 3.23 |
 | `survey_service.py` | Photos into flights, the outline from the photos, deleting a flight's files. | 3.5, 3.6 |
 | `tile_service.py` | Map tiles. | 3.14 |
 | `training_ai.py` | Training OP: the outline of a plant somebody clicked on, and looking for more plants in all images. | 3.29 |
@@ -1323,8 +1341,11 @@ Services in `backend/app/services/`:
 | `training_models.py` | Training OP: the AI models that can be downloaded, and checking their files. | 3.30 |
 | `training_orthophotos.py` | Training OP: orthophotos added from a disk, their indices, and the jobs that cut them. | 3.27 |
 | `training_pulse.py` | Training OP: the network of LocalSR (by Hermes Reisner, MIT licence). | 3.28 |
+| `training_sam3.py` | Training OP: runs SAM 3, which outlines what a few words name. | 3.29 |
 | `training_service.py` | Training OP: cuts an orthophoto into square images for labelling. | 3.27 |
+| `training_typed.py` | Training OP: looks for what somebody typed, such as "find weeds". | 3.29 |
 | `training_upscale.py` | Training OP: makes one image 2 or 4 times larger, with an AI or without. | 3.28 |
+| `training_xany.py` | Training OP: opens the images and labels in X-AnyLabeling. | 3.29 |
 | `vision_service.py` | Greenness of RGB photos. | 3.12 |
 | `weather_service.py` | Flight weather and spray weather. | 3.20 |
 | `weed_service.py` | Crop rows, canopy and weed candidates. | 3.13 |

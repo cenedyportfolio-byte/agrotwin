@@ -263,14 +263,18 @@ last admin. Switching an account off instead keeps everything.
      Each map gets two folders: `<orthophoto>_RGB` (JPG) and `<orthophoto>_TIF`,
      `<orthophoto>_NIR` and `<orthophoto>_NIR_TIF`, and so on. They download as
      one ZIP or one by one, with a table of where every image lies on the map.
-   - **Enhance** (`/training/enhance`): makes the cut photos 2 or 4 times larger
-     and clearer with an open-source AI on this computer (LocalSR or
-     Real-ESRGAN), or larger in the normal way. Compare them on a few images
-     first. The larger images are a set of their own, and are put together again
-     to one map. Bands and indices are measurements, so they are left alone.
-   - **Map** (`/training/map`): the enhanced map beside the orthophoto, with a
-     line to drag between them, the squares of the images and all labels. A
-     flight's enhanced map is also a layer of its Digital Twin.
+   - **Enhance** (`/training/enhance`): makes the cut images 2 or 4 times larger
+     and clearer with an open-source AI on this computer (LocalSR, or
+     Real-ESRGAN for photos), or larger in the normal way. Compare them on a few
+     images first. Choose the maps: the photos, the bands, the indices, or all of
+     them, so that they fit each other and the labels as before. The larger
+     images are sets of their own, and are put together again to one map of each
+     kind. Bands and indices are measurements, and stay what was measured: the
+     small pixels made of one pixel have exactly its value as their average. For
+     calculations, take them also as TIFF with the values.
+   - **Map** (`/training/map`): an enhanced map beside the one it was made from,
+     with a line to drag between them, the squares of the images and all labels.
+     A flight's enhanced maps are also layers of its Digital Twin.
    - **Annotate** (`/training/annotate`): outline the weeds in every image, with
      polygons or boxes: click the corners, draw freehand, or click on a plant and
      take the outline that is proposed. The list of classes can be changed at any
@@ -278,15 +282,20 @@ last admin. Switching an account off instead keeps everything.
      X-AnyLabeling), YOLO TXT and COCO JSON. They download alone, or with the
      images as a dataset that is split for training and testing. Labels made in
      X-AnyLabeling, LabelMe, YOLO or COCO can be added. The AI can look for more
-     plants like the outlined ones, in one image or in all of them. What it finds
-     counts only after a person has checked it.
+     plants like the outlined ones, or for what you type, such as "find weeds",
+     in one image or in all of them. What it finds counts only after a person has
+     checked it. On the computer AgroTwin runs on, **Label in X-AnyLabeling**
+     opens the same images and labels in that program; what you change there is
+     on the page, too.
    - **Train a model** (`/training/learn`): trains a small YOLO model on the
      finished images, tests it on a part of the field it has not seen, and lets
      it label the images that are left. It needs an NVIDIA GPU. The model is for
      Training OP and for download; it never runs by itself on a flight.
-   - **AI models** (`/training/models`): the open-source models these pages use.
-     None comes with AgroTwin or is fetched by itself: an admin presses Download
-     once for each, and after that it works without internet.
+   - **AI models** (`/training/models`): the AI models these pages use, and the
+     program X-AnyLabeling. None comes with AgroTwin or is fetched by itself: an
+     admin presses Download once for each, and after that it works without
+     internet. Two kinds need a step by hand, see
+     [AI models of Training OP](#ai-models-of-training-op).
 
 ## Mobile application
 
@@ -380,8 +389,10 @@ models, splats — are always served locally. Settings shows what is active.
 
 ### AI models of Training OP
 
-They come from their makers' pages on GitHub and are checked (SHA-256) before
-they are used. Your photos and labels never leave the computer.
+None is needed: each one adds something. They come from their makers' pages on
+GitHub and are checked (SHA-256) before they are used; Qwen3-VL comes through
+Ollama. Your photos and labels never leave the computer, unless you set
+`AGROTWIN_OLLAMA_BASE_URL` to an Ollama on another one.
 
 | Model | What it does | Size | Licence |
 |---|---|---|---|
@@ -389,7 +400,46 @@ they are used. Your photos and labels never leave the computer.
 | Real-ESRGAN x4plus | Enhance | 67 MB | BSD 3-Clause |
 | SAM 2.1 (small) | The outline of the plant you click on | 92 MB | Apache 2.0 |
 | YOLOE-26 | Looks for plants like the outlined ones | 79 MB | AGPL-3.0 |
+| Words for YOLOE-26 | With it, YOLOE-26 also finds what you type | 254 MB | Apple's licence for ML research: for research only |
+| Qwen3-VL 4B | An AI that reads and sees (VLM): it finds what you type, whole sentences too, and marks it with boxes | 3.3 GB, in Ollama | Apache 2.0 |
+| Qwen3-VL 8B | The same, larger and slower, for a graphics card with 12 GB or more | 6.2 GB, in Ollama | Apache 2.0 |
+| SAM 3 | Finds and outlines what you type | 3.4 GB, by hand | SAM License (Meta) |
 | YOLO26 nano | The start of a model of your own | 7 MB | AGPL-3.0. By the terms of its makers this covers every model trained from it, too |
+| X-AnyLabeling | A program of its own with more tools for labelling | 451 MB (Linux), 358 MB (Windows) | GPL-3.0 |
+
+All but Qwen3-VL 8B fit on a graphics card with 6 GB.
+
+**What to expect of the AI.** Its finds are a start, not the end. This is a test on
+27 images of one soybean field, in which 12 weeds had been marked roughly before,
+on a laptop with an RTX 3050 (6 GB):
+
+| It looks for | Weeds found | Other places marked | Time for an image |
+|---|---|---|---|
+| "find weeds", with Qwen3-VL 4B | 7 of 12 | 1 in every 3 images | 11 s |
+| "find weeds", with YOLOE-26 | 7 of 12 | 2 to 3 in every image | 1 s |
+| Plants like those outlined: 6 weeds, in other images | 8 of 12 | 1 in every 2 images | 0.4 s |
+| The same, with "How sure it must be" at 20 % | 11 of 12 | 1 to 2 in every image | 0.4 s |
+
+So type "find weeds" to begin with, or outline some weeds yourself. Correct what
+the AI marked and press Done. With six or more weeds outlined, let it look for
+plants like those in all images; with about 20 finished images, train a model of
+your own. Type in English: the same request in Bengali found 4 of the 12.
+
+**What you do by hand:**
+
+- **Qwen3-VL** runs in Ollama, a free program. Install it from
+  <https://ollama.com/download> and start it. Then press Download on the page
+  "AI models". Ollama keeps the model in its own folder: `.ollama/models` in your
+  user folder, or where `OLLAMA_MODELS` points to. For a computer without internet,
+  copy all that is in this folder on another computer into the same one there.
+- **SAM 3** is given by Meta to everybody in person, so AgroTwin can't fetch it:
+  1. Make a free account on <https://huggingface.co> and open
+     <https://huggingface.co/facebook/sam3>.
+  2. Fill in the form there and accept Meta's licence. Wait until they have said
+     yes.
+  3. On the same page open "Files and versions" and download `sam3.pt`.
+  4. Put it into `data/models/training/`. The page "AI models" shows the whole
+     path, and sees the file when you come back to it.
 
 AGPL-3.0 is no problem for work inside the university. Who gives software with
 such a model to others, or offers it over a network, must publish the source

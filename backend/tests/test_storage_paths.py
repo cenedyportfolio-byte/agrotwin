@@ -5,12 +5,16 @@ splats resolve in the field-files folder, also when stored under
 frontend/public where an older version kept them, and are moved out of there
 once (without losing a newer copy).
 
+A file Windows does not let go of for a moment is renamed all the same.
+
 Run (from backend/):  python -m tests.test_storage_paths
 """
 
+import shutil
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -90,9 +94,46 @@ def check_move(tmp: Path):
         st.AGROTWIN_ROOT, settings.field_files_dir = saved
 
 
+def check_rename(tmp: Path):
+    """Windows refuses to rename what another program has open: it is tried again there for a moment."""
+    real, refusals = (st.sys, st.os.replace, st.PAUSES_S), [0]
+
+    def replace(source, target):
+        if refusals[0]:
+            refusals[0] -= 1
+            raise PermissionError(13, "in use")
+        real[1](source, target)
+
+    st.os.replace, st.PAUSES_S = replace, (0.01, 0.01, 0.01)
+    try:
+        for system, refused, works in (("win32", 0, True), ("win32", 3, True), ("win32", 4, False), ("linux", 1, False)):
+            st.sys, refusals[0] = SimpleNamespace(platform=system), refused
+            new, old = tmp / "new", tmp / "old"
+            new.mkdir()
+            (new / "a.txt").write_text("a")
+            try:
+                st.move(new, old)
+                done = True
+            except PermissionError:
+                done = False
+            assert done == works == old.exists() == (not new.exists()), (system, refused)
+            shutil.rmtree(old if works else new)
+            refusals[0] = refused
+            try:
+                st.write_atomic(tmp / "label.json", system.encode())
+            except PermissionError:
+                assert not works and not (tmp / "label.json").exists()
+            assert [p.name for p in tmp.iterdir()] == ["label.json"] * works  # nothing half-made is left
+            (tmp / "label.json").unlink(missing_ok=True)
+    finally:
+        st.sys, st.os.replace, st.PAUSES_S = real
+
+
 def main():
     with tempfile.TemporaryDirectory() as d:
         run_checks(Path(d))
+    with tempfile.TemporaryDirectory() as d:
+        check_rename(Path(d))
     with tempfile.TemporaryDirectory() as d:
         check_move(Path(d))
     print("storage paths: all checks passed")
