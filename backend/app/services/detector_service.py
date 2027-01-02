@@ -33,6 +33,9 @@ from app.config import settings
 _YOLO_CONFIG_DIR = settings.data_dir.parent / ".cache" / "ultralytics"
 _YOLO_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
 os.environ.setdefault("YOLO_CONFIG_DIR", str(_YOLO_CONFIG_DIR))
+# and it stays on this computer: no usage reports, no downloads, no packages installed by itself
+os.environ.setdefault("YOLO_OFFLINE", "true")
+os.environ.setdefault("YOLO_AUTOINSTALL", "false")
 
 log = logging.getLogger(__name__)
 

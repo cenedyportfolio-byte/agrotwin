@@ -1,35 +1,47 @@
 "use client";
 
 import { useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import Link from "next/link";
+import { useMutation } from "@tanstack/react-query";
 import { cn } from "cn";
-import { CheckCircle2, ChevronDown, FileArchive, Loader2, Shuffle, Trash2, TriangleAlert } from "lucide-react";
+import {
+  CheckCircle2,
+  ChevronDown,
+  FileArchive,
+  Loader2,
+  Map as MapIcon,
+  Shuffle,
+  Sparkles,
+  SquarePen,
+  Trash2,
+  TriangleAlert,
+} from "lucide-react";
 import { api } from "@/lib/api";
 import { fileSize } from "@/lib/bytes";
 import { serverTime } from "@/lib/serverTime";
-import { layerName, layerNames } from "@/lib/trainingLayers";
+import { layerName, layerNames, wayName } from "@/lib/trainingLayers";
 import type { TrainingSet, TrainingWhere } from "@/lib/types";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { imagesHref, useImagesChanged } from "./useImages";
 
 /** From here on the plants of a map count as off their place (pixels). */
 const OFF_PX = 1;
 
 /** The images made from one flight or orthophoto: a card for the sets that hold the same images. */
 export function TrainingSets({ where, id, sets }: { where: TrainingWhere; id: string; sets: TrainingSet[] }) {
-  const qc = useQueryClient();
+  const changed = useImagesChanged();
   const remove = useMutation({
     mutationFn: async (gone: TrainingSet[]) => {
       let left = 0;
       for (const set of gone) left += (await api.deleteTrainingSet(where, id, set.name)).files_left;
       return left;
     },
-    onSettled: () => {
-      qc.invalidateQueries({ queryKey: ["training-source", where, id] });
-      qc.invalidateQueries({ queryKey: ["training-estimate", where, id] }); // a folder's name may be free again
-    },
+    onSettled: changed,
   });
   const groups = new Map<string, TrainingSet[]>();
-  for (const set of sets) groups.set(set.group, [...(groups.get(set.group) ?? []), set]);
+  for (const set of sets) if (!set.enhanced) groups.set(set.group, [...(groups.get(set.group) ?? []), set]);
+  const enhanced = sets.filter((s) => s.enhanced);
+  const alone = enhanced.filter((s) => !groups.has(s.group)); // the images they were made from are deleted
   const left = remove.data ?? 0;
   return (
     <section className="space-y-3">
@@ -38,7 +50,7 @@ export function TrainingSets({ where, id, sets }: { where: TrainingWhere; id: st
       {remove.isError && <p className="text-sm text-problem">{remove.error.message}</p>}
       {left > 0 && (
         <p className="text-sm text-muted-foreground">
-          The images are deleted. {left} other {left === 1 ? "file" : "files"}, such as labels, {left === 1 ? "was" : "were"}{" "}
+          The images are deleted. {left} other {left === 1 ? "file" : "files"} that somebody put there {left === 1 ? "was" : "were"}{" "}
           kept in {remove.variables?.length === 1 ? remove.variables[0].name : "their folders"}.
         </p>
       )}
@@ -49,19 +61,46 @@ export function TrainingSets({ where, id, sets }: { where: TrainingWhere; id: st
           id={id}
           group={group}
           sets={members}
+          enhanced={enhanced.filter((s) => s.group === group)}
           deleting={remove.isPending ? remove.variables : []}
           onDelete={(gone) => {
             const what =
               gone.length === 1
-                ? `the ${gone[0].images.toLocaleString()} images of ${gone[0].name}? Labels you saved in its folder are kept.`
-                : `the images in these ${gone.length} folders? ${gone.map((s) => s.name).join(", ")}. Labels you saved in them are kept.`;
+                ? `the ${gone[0].images.toLocaleString()} images of ${gone[0].name}? Your labels are kept.`
+                : `the images in these ${gone.length} folders? ${gone.map((s) => s.name).join(", ")}. Your labels are kept.`;
             if (window.confirm(`Delete ${what}`)) remove.mutate(gone);
           }}
         />
       ))}
+      {alone.map((set) => (
+        <div key={set.name} className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-border bg-surface p-4 text-sm">
+          <span className="min-w-0 flex-1 basis-60">
+            <span className="break-all">{set.name}</span>{" "}
+            <span className="text-xs text-muted-foreground">
+              {set.images.toLocaleString()} enhanced images and their map ({fileSize(set.size_bytes + (set.stitched?.size_bytes ?? 0))}). The
+              images they were made from are deleted.
+            </span>
+          </span>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={remove.isPending}
+            onClick={() => window.confirm(`Delete ${set.name}, with its map?`) && remove.mutate([set])}
+          >
+            <Trash2 /> Delete
+          </Button>
+        </div>
+      ))}
     </section>
   );
 }
+
+/** What can be done with cut images. */
+const NEXT = [
+  { href: "/training/annotate", label: "Annotate", icon: SquarePen },
+  { href: "/training/enhance", label: "Enhance", icon: Sparkles },
+  { href: "/training/map", label: "Map", icon: MapIcon },
+];
 
 const FILE_TYPE = { jpg: "JPG", png: "PNG", tif: "TIFF", both: "" };
 
@@ -70,6 +109,7 @@ function GroupCard({
   id,
   group,
   sets,
+  enhanced,
   deleting,
   onDelete,
 }: {
@@ -77,6 +117,8 @@ function GroupCard({
   id: string;
   group: string;
   sets: TrainingSet[];
+  /** Made from them by an AI (page Enhance). */
+  enhanced: TrainingSet[];
   deleting: TrainingSet[];
   onDelete: (sets: TrainingSet[]) => void;
 }) {
@@ -92,6 +134,7 @@ function GroupCard({
   ];
   const made = sets.map((s) => s.made_at).sort().at(-1);
   const size = sets.reduce((sum, s) => sum + s.size_bytes, 0);
+  const images = { where, source_id: id, group };
   return (
     <div className="rounded-xl border border-border bg-surface p-4 sm:p-5 space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -126,14 +169,25 @@ function GroupCard({
           <Check maps={maps} sets={sets} />
           <SamePlace where={where} id={id} maps={maps} />
           <p className="text-xs text-muted-foreground">
-            <span className="font-medium text-foreground">Labels:</span> draw them on the images of one map, RGB for
-            instance, then copy the label files into the other folders. They fit as they are: the images have the same
-            names and show the same ground.
+            <span className="font-medium text-foreground">Labels:</span> a label you draw under Annotate counts for all{" "}
+            {maps.length} maps. The images have the same names and show the same ground.
           </p>
         </>
       ) : (
         <Samples where={where} id={id} set={first} />
       )}
+      <div className="flex flex-wrap items-center gap-2">
+        {NEXT.map(({ href, label, icon: Icon }) => (
+          <Link key={href} href={imagesHref(href, images)} className={cn(buttonVariants({ variant: "outline", size: "sm" }))}>
+            <Icon /> {label}
+          </Link>
+        ))}
+        {enhanced.length > 0 && (
+          <span className="text-xs text-muted-foreground">
+            Enhanced: {enhanced.map((s) => `${wayName(s.enhanced?.method ?? null)} ${s.enhanced?.scale}×`).join(", ")}
+          </span>
+        )}
+      </div>
       <Folders where={where} id={id} sets={sets} deleting={deleting} onDelete={(set) => onDelete([set])} />
     </div>
   );
@@ -188,7 +242,7 @@ function Check({ maps, sets }: { maps: TrainingSet[]; sets: TrainingSet[] }) {
       </div>
       {same ? (
         <Verdict ok={!off.length}>
-          All {maps.length} maps have the same number of images, of the same size and the same ground
+          {maps.length === 2 ? "Both" : `All ${maps.length}`} maps have the same number of images, of the same size and the same ground
           {off.length
             ? `, but the plants in ${layerNames(off.map((s) => s.options.layer))} lie more than ${OFF_PX} pixel off. Look at the images below before you use labels from another map there.`
             : "."}

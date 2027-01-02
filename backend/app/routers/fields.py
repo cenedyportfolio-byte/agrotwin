@@ -233,14 +233,19 @@ def list_field_surveys(field_id: str, db: Session = Depends(get_db)):
 @router.delete("/{field_id}")
 def delete_field(field_id: str, db: Session = Depends(get_db)):
     """Deletes the field and all of its surveys (see delete_survey for what is removed from disk)."""
-    from app.services import processing_service
+    from app.services import processing_service, results_service, training_jobs
     from app.services.survey_service import delete_survey_files
+    from app.services.training_service import TrainingProblem
 
     field = db.get(models.Field, field_id)
     if not field:
         raise HTTPException(404, "Field not found")
     if any(processing_service.is_running(processing_service.latest_job(s)) for s in field.surveys):
         raise HTTPException(409, "A survey of this field is being processed — wait for it to finish")
+    try:
+        training_jobs.check_unused(*(results_service.outputs_dir(s) for s in field.surveys))
+    except TrainingProblem as exc:
+        raise HTTPException(409, str(exc)) from exc
     for survey in field.surveys:
         delete_survey_files(survey)
     shutil.rmtree(_flight_plan_dir(field.id), ignore_errors=True)

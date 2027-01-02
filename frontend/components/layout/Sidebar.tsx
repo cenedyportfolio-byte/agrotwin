@@ -1,11 +1,13 @@
 "use client";
 
+import { Fragment } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Settings, Leaf } from "lucide-react";
 import clsx from "clsx";
 import { navItemsFor } from "@/lib/navItems";
 import { useMe } from "@/lib/useMe";
+import { NavPages } from "./NavPages";
 
 /** On tablets and small laptops (768–1279 px) a narrow rail — icon with a small
  * label — so the page keeps most of the screen (the full 240 px sidebar left an
@@ -33,13 +35,17 @@ export function Sidebar() {
       </div>
 
       <nav className="flex-1 overflow-y-auto px-2 py-4 space-y-1 xl:px-3">
-        {navItemsFor({ isStaff, isAdmin }).map(({ href, label, icon: Icon }) => {
+        {navItemsFor({ isStaff, isAdmin }).map(({ href, label, icon: Icon, pages }) => {
           const active = pathname === href || (href !== "/dashboard" && pathname.startsWith(href));
           return (
-            <Link key={href} href={href} title={label} className={item(active)}>
-              <Icon size={18} className="shrink-0" />
-              {label}
-            </Link>
+            <Fragment key={href}>
+              <Link href={href} title={label} className={item(active)}>
+                <Icon size={18} className="shrink-0" />
+                {label}
+              </Link>
+              {/* in the narrow rail there is no room: the page itself has them as tabs */}
+              {pages && <NavPages pages={pages} pathname={pathname} className="hidden xl:block" />}
+            </Fragment>
           );
         })}
       </nav>

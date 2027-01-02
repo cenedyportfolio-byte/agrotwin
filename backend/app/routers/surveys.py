@@ -21,6 +21,8 @@ from app.services import (
     queue_service,
     results_service,
     storage_service,
+    training_jobs,
+    training_service,
 )
 from app.services.metadata_service import extract_image_metadata
 from app.services.survey_service import camera_fields, classify_uploaded_file
@@ -374,6 +376,10 @@ def delete_survey(survey_id: str, db: Session = Depends(get_db)):
     survey = _get_survey(db, survey_id)
     if processing_service.is_running(processing_service.latest_job(survey)):
         raise HTTPException(409, BUSY)
+    try:
+        training_jobs.check_unused(results_service.outputs_dir(survey))
+    except training_service.TrainingProblem as exc:
+        raise HTTPException(409, str(exc)) from exc
     delete_survey_files(survey)
     db.delete(survey)
     db.commit()

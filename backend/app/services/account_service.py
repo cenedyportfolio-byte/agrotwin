@@ -4,8 +4,9 @@ maps, map tiles, 3D models, crop-health results, ground control points — and
 the account's sign-ins. Photos registered in place on a drive (DJI mission
 folders read where they are) were never uploaded and are not touched.
 
-Refused while a map is being made for one of the user's flights, and for the
-last admin (no one could manage accounts any more).
+Refused while a map is being made for one of the user's flights, or a job of
+Training OP works with its pictures, and for the last admin (no one could
+manage accounts any more).
 """
 
 from __future__ import annotations
@@ -17,9 +18,10 @@ from sqlalchemy.orm import Session
 
 from app import auth, models
 from app.config import AGROTWIN_ROOT, settings
-from app.services import boundary_file_service, processing_service
+from app.services import boundary_file_service, processing_service, results_service, training_jobs
 from app.services.storage_service import FIELD_FOLDERS
 from app.services.survey_service import delete_survey_files
+from app.services.training_service import TrainingProblem
 
 PUBLIC = AGROTWIN_ROOT / "frontend" / "public"  # where the field files were kept before
 
@@ -44,6 +46,11 @@ def check(db: Session, user: models.User) -> None:
     if any(processing_service.is_running(processing_service.latest_job(s)) for s in owned_surveys(user)):
         raise CannotDelete("A map is being made for one of the flights. Wait until it is done, "
                            "or ask AgroTwin staff to stop it in the queue, then delete the account.")
+    try:
+        training_jobs.check_unused(*(results_service.outputs_dir(s) for s in owned_surveys(user)))
+    except TrainingProblem as exc:
+        raise CannotDelete("The images of one of the flights are being used in Training OP right now. Try again later, "
+                           "or ask AgroTwin staff.") from exc
     if user.role == "admin":
         others = (db.query(models.User)
                   .filter(models.User.role == "admin", models.User.is_active.is_(True), models.User.id != user.id).count())

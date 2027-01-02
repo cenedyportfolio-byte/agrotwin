@@ -15,9 +15,8 @@ larger than what a web request may carry, and after a broken connection the
 upload carries on where it stopped. A folder with one .tif in it that somebody
 puts into data/training/ by hand works the same; its bands need the names above.
 
-The cutting runs on a thread of its own, one at a time. These orthophotos are
-no flights, so their jobs are not in the database: they are kept in memory, in
-the form of a flight's job, and a restart of the server forgets them.
+These orthophotos are no flights, so the jobs that cut them are not in the
+database (training_jobs).
 """
 
 from __future__ import annotations
@@ -27,10 +26,8 @@ import logging
 import os
 import re
 import shutil
-import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
@@ -45,8 +42,8 @@ from app.services import (
     band_tiles,
     multispectral_service,
     processing_service,
-    progress,
     results_service,
+    training_jobs,
     training_line,
     training_service,
 )
@@ -344,7 +341,7 @@ def delete(source: Source) -> int:
     for made in training_service.sets(source.root):
         training_service.delete(source.root / made["name"])
     (source.root / LINE).unlink(missing_ok=True)
-    _jobs.pop(source.root.name, None)
+    training_jobs.forget("cut", source.root.name)
     try:
         source.root.rmdir()
         return 0
@@ -363,6 +360,7 @@ def delete_layer(source: Source, layer: str) -> None:
 def _check_idle(source: Source) -> None:
     if processing_service.is_running(job(source.root.name)):
         raise TrainingProblem("Images are being cut from this orthophoto. Wait for that to finish.")
+    training_jobs.check_unused(source.root)
 
 
 def _delete_file(path: Path) -> None:
@@ -374,55 +372,16 @@ def _delete_file(path: Path) -> None:
 # cutting them
 # ---------------------------------------------------------------------------
 
-_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="agrotwin-training")
-_jobs: dict[str, models.ProcessingJob] = {}  # the latest of each orthophoto; never added to a database session
-_lock = threading.Lock()
-
-
-class AlreadyRunning(Exception):
-    pass
-
 
 def job(name: str) -> models.ProcessingJob | None:
-    return _jobs.get(name)
+    found = training_jobs.latest("cut", name)
+    return found and found.record
 
 
 def start(source: Source, options: Options) -> models.ProcessingJob:
+    """Puts it in line; training_jobs.AlreadyRunning when it is being cut."""
     if options.area == "field":
         training_line.keep(source)  # the job then reads it from its file, not from the database
-    name, now = source.root.name, processing_service.utcnow()
-    (step,) = processing_service.TRAINING_STEPS
-    with _lock:
-        if processing_service.is_running(_jobs.get(name)):
-            raise AlreadyRunning(name)
-        new = _jobs[name] = models.ProcessingJob(
-            id=uuid.uuid4().hex[:12], survey_id=name, status="QUEUED", current_step=step, created_at=now, queued_at=now,
-            steps_json=json.dumps([{"key": step, "label": processing_service.STEP_LABELS[step], "status": "pending"}]))
-    _worker.submit(_run, new, source, options)
-    return new
-
-
-def _run(job: models.ProcessingJob, source: Source, options: Options) -> None:
-    def step(**changes) -> None:
-        job.steps_json = json.dumps([{**json.loads(job.steps_json)[0], **changes}])
-
-    def now() -> str:
-        return processing_service.utcnow().isoformat(timespec="seconds")
-
-    step(started_at=now())
-    job.started_at, job.status = processing_service.utcnow(), "PROCESSING"
-    try:
-        with progress.tracking(job.id, job.current_step):
-            training_service.run(source, options)
-        step(status="complete", done_at=now())
-        status = "COMPLETED"
-    except Exception as exc:
-        expected = isinstance(exc, processing_service.FlightProblem)
-        if not expected:
-            log.exception("training: %s", job.survey_id)
-        job.error_message = str(exc) if expected else "The training images could not be made. The orthophoto was not changed."
-        job.error_detail = exc.detail if expected else f"{type(exc).__name__}: {exc}"
-        step(status="failed")
-        status = "FAILED"
-    job.finished_at = processing_service.utcnow()
-    job.status = status  # last: whoever sees it finds the rest in place
+    return training_jobs.start(
+        "cut", source.root.name, processing_service.TRAINING_STEPS, lambda: training_service.run(source, options),
+        failure="The training images could not be made. The orthophoto was not changed.").record

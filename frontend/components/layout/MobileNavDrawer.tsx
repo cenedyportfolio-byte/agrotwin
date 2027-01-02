@@ -1,11 +1,13 @@
 "use client";
 
+import { Fragment } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Leaf, Settings, X } from "lucide-react";
 import clsx from "clsx";
 import { navItemsFor } from "@/lib/navItems";
 import { useMe } from "@/lib/useMe";
+import { NavPages } from "./NavPages";
 
 export function MobileNavDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const pathname = usePathname();
@@ -28,22 +30,24 @@ export function MobileNavDrawer({ open, onClose }: { open: boolean; onClose: () 
           </button>
         </div>
 
-        <nav className="flex-1 px-3 py-4 space-y-1">
-          {navItemsFor({ isStaff, isAdmin }).map(({ href, label, icon: Icon }) => {
+        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
+          {navItemsFor({ isStaff, isAdmin }).map(({ href, label, icon: Icon, pages }) => {
             const active = pathname === href || (href !== "/dashboard" && pathname.startsWith(href));
             return (
-              <Link
-                key={href}
-                href={href}
-                onClick={onClose}
-                className={clsx(
-                  "flex items-center gap-3 rounded-lg px-3 py-2 text-sm",
-                  active ? "bg-brand/10 text-brand font-medium" : "text-muted-foreground hover:bg-surface-2 hover:text-foreground"
-                )}
-              >
-                <Icon size={17} />
-                {label}
-              </Link>
+              <Fragment key={href}>
+                <Link
+                  href={href}
+                  onClick={onClose}
+                  className={clsx(
+                    "flex items-center gap-3 rounded-lg px-3 py-2 text-sm",
+                    active ? "bg-brand/10 text-brand font-medium" : "text-muted-foreground hover:bg-surface-2 hover:text-foreground"
+                  )}
+                >
+                  <Icon size={17} />
+                  {label}
+                </Link>
+                {pages && <NavPages pages={pages} pathname={pathname} onOpen={onClose} />}
+              </Fragment>
             );
           })}
         </nav>

@@ -42,6 +42,9 @@ It was checked against the code on branch `1.1.7g` (commit `0362cba`) on 2026-12
    - 3.25 How the mobile app is built
    - 3.26 RAM and GPU limits
    - 3.27 Training OP: images for labelling
+   - 3.28 Training OP: enhancing the images, and their map
+   - 3.29 Training OP: labels
+   - 3.30 Training OP: AI models, jobs and training
 4. Setup, start and deployment
 5. Running AgroTwin by hand, step by step
    - 5.1 What to install first
@@ -123,7 +126,7 @@ Who may do what (`backend/app/auth.py`):
 - There are three roles: admin, operator and farmer. "Staff" means admin or operator.
 - A farmer sees only the fields of their own farm. Staff see every field.
 - Every field, flight and analysis route checks this (`auth.path_access`). It also checks that a farmer has accepted the data agreement (`auth.require_consent`).
-- Some actions are for staff only: imports, map rebuilds, recomputing crop health and the processing queue. Only admins manage accounts, set the RAM and GPU limits (3.26) and use Training OP (3.27).
+- Some actions are for staff only: imports, map rebuilds, recomputing crop health and the processing queue. Only admins manage accounts, set the RAM and GPU limits (3.26) and use Training OP (3.27 to 3.30).
 
 ## 2. Words used in the code
 
@@ -388,7 +391,7 @@ Places that need attention become "spots to check", with their size and where th
 
 ### 3.13 Weed candidates and trained detectors
 
-**What it does.** When the crop rows can be told apart, the app measures the row spacing and direction and how closed the canopy is. Plants growing between the rows are marked as "weed candidates" for someone to check on foot. A trained model (for example YOLO) can be added under `data/models/` to look for weeds, diseases or pests. None is installed by default.
+**What it does.** When the crop rows can be told apart, the app measures the row spacing and direction and how closed the canopy is. Plants growing between the rows are marked as "weed candidates" for someone to check on foot. A trained model (for example YOLO) can be added under `data/models/` to look for weeds, diseases or pests. None is installed by default. The models Training OP downloads and trains (3.30) are kept apart from these: they never run on a flight by themselves.
 
 | Part | Code |
 |---|---|
@@ -496,7 +499,7 @@ The **Ask AI** button above the zoom buttons opens a chat about the flight: a pa
 | Queue page (staff) | `frontend/app/queue/page.tsx`, `frontend/lib/queue.ts` |
 | Progress bar | `frontend/components/surveys/ProcessingProgress.tsx`, `frontend/lib/hooks/useProcessingJob.ts` |
 | API routes | `GET /api/surveys/{survey_id}/job`. Staff: `GET /api/queue`, `POST /api/queue/{job_id}/cancel`. |
-| Running jobs | `backend/app/services/job_runner.py`: `enqueue`, `enqueue_detailed`, `_run`, `recover_interrupted_jobs`, `stop` |
+| Running jobs | `backend/app/services/job_runner.py`: `enqueue`, `enqueue_detailed`, `_run`, `recover_interrupted_jobs`, `stop`. A job begins when Training OP has given the GPU's memory back (3.30). |
 | Job states and steps | `backend/app/services/processing_service.py`: `create_job`, `start`, `mark_step_complete`, `mark_failed`, `job_progress`, `STEPS`, `STEP_LABELS`, `STEP_WEIGHTS` |
 | Progress inside a step | `backend/app/services/progress.py`: `tracking`, `part`, `report`, `at`. Jobs wait in `report` while the computer's memory is over the limit (3.26). |
 | Place in line, hours, staff view | `backend/app/services/queue_service.py`: `position`, `hours`, `overview`, `cancel` |
@@ -642,16 +645,83 @@ Where the memory is read: on Windows with `GlobalMemoryStatusEx`; on Linux from 
 
 | Part | Code |
 |---|---|
-| Page (admins) | `frontend/app/training/page.tsx`, and in `frontend/components/training/`: `TrainingImages.tsx` (the form and the job), `FieldLine.tsx` and `LineEditor.tsx` (the field line, and changing it on the map), `AddedOrthophotos.tsx` (files from a disk), `FilePlan.tsx` (what each of those files is), `TrainingSets.tsx` (the images made, the check). The maps' names: `frontend/lib/trainingLayers.ts`. |
+| Page (admins) | `frontend/app/training/page.tsx`. Training OP's six pages share the heading and the tabs of `frontend/app/training/layout.tsx`, and stand in the menu under Training OP (`TRAINING_PAGES` in `frontend/lib/navItems.ts`, `components/layout/NavPages.tsx`). In `frontend/components/training/`: `TrainingImages.tsx` (the form and the job), `FieldLine.tsx` and `LineEditor.tsx` (the field line, and changing it on the map), `AddedOrthophotos.tsx` (files from a disk), `FilePlan.tsx` (what each of those files is), `TrainingSets.tsx` (the images made, the check). The maps' names: `frontend/lib/trainingLayers.ts`. |
 | Cutting | `backend/app/services/training_service.py`: `flight`, `check`, `estimate`, `make`, `_names`, `_grid`, `where_seen` |
 | The field line | `backend/app/services/training_line.py`: `fields`, `first_area`, `picture`, `on_picture`, `draw`, `read`, `take`, `keep`, `forget`. Which line counts: `training_service.Source.line`. Files are read by `boundary_file_service.parse` (3.5). |
 | Bands and indices on the RGB map's pixels | `backend/app/services/band_tiles.py`: `on_grid`, `same_pixels`, `shift_px`; `training_service._grid_layer`, `_opened` |
 | Orthophotos from a disk | `backend/app/services/training_orthophotos.py`: `begin`, `add_piece`, `finish`, `cancel`, `make_index`, `delete_layer`, `start`. The RGB orthophoto and the maps of the same field are chosen together, or the maps are added later; the page guesses from its name what a file is (`guessLayer`). A map of another place, or without coordinates, is refused. The page sends a file in pieces of 32 MB (`api.addTrainingOrthophoto`), so it can be of any size, and carries on where it stopped when the connection breaks. |
-| Jobs | For a flight: a job in the quick line (`processing_service.run_training_job`, step `training_tiles`), so a map is never cut while it is being made again. Files from a disk are cut one at a time on a thread of their own; those jobs are kept in memory, not in the database. |
+| Jobs | For a flight: a job in the quick line (`processing_service.run_training_job`, step `training_tiles`), so a map is never cut while it is being made again. Files from a disk are cut one at a time on a thread of their own; those jobs are kept in memory, not in the database (`training_jobs`, 3.30). |
 | The ZIP | `training_service.archive_files` and `zip_stream.py` (`hold_open=False`: a set can have thousands of files). `together` puts all folders with the same images into one. |
 | API routes (admins) | `backend/app/routers/training.py`, listed in 6.1 |
 | Saved in | `Training/` in the flight's maps folder, or `data/training/<name>/` for a file from a disk (6.6). One set: `<orthophoto>_RGB/images/<orthophoto>_r003_c005.jpg`, `tiles.csv`, `dataset.json`. The chosen line: `boundary.geojson`. |
 | Tests | `backend/tests/test_training_service.py`, `test_training_bands.py`, `test_training_line.py` |
+
+### 3.28 Training OP: enhancing the images, and their map
+
+**What it does.** Makes the cut photos 2 or 4 times larger and clearer with an open-source AI that runs on this computer, and puts them together again to one larger map. It is there to see small weeds better, and to try whether a model learns more from such images. The orthophoto and the images that are there are only read.
+
+- **Three ways** (`training_upscale.METHODS`): LocalSR (fast, stays close to the photo; also without a GPU, slowly, where PyTorch is installed), Real-ESRGAN (sharper to look at, but it paints details that are not in the photo; about 12 times slower; needs a GPU), and normal enlarging (bicubic), which adds nothing. Both networks make an image 4 times larger; for 2 times that is halved again.
+- **Compare first:** on the page, click on a place of an image to see that part as it is, enlarged normally, and by each AI that is on the computer. Nothing is saved.
+- **Only photos.** Bands and vegetation indices hold measurements, which a network that paints would falsify.
+- **The result** is a set like the others: `<orthophoto>_RGB_LocalSR_x2/` with the same images under the same names, and `stitched.tif`, all of them in one map with coordinates. An image shows the same ground as the one it was made from, so the labels fit both (3.29). The folder shows up only when it is complete.
+- **No lines between the images:** the network also sees what lies around an image, from the images next to it (`Pictures.read`, `Enlarger.around`).
+- **The page Map** shows the enhanced map beside the orthophoto, with a line to drag between them, the squares of the images and the labels. Its tiles are drawn when somebody looks (`training_map.tile`), in the orthophoto's own pixels, so a map without coordinates works too.
+- **In the Digital Twin**, the enhanced map of a flight is a layer of its own over the photo map, "Enhanced: LocalSR (AI) 2×" (admins). It is for looking only: crop health is measured on the original.
+
+| Part | Code |
+|---|---|
+| Pages (admins) | `frontend/app/training/enhance/page.tsx` with `components/training/Enhance.tsx`; `frontend/app/training/map/page.tsx` with `MapCompare.tsx` and `PhotoMap.tsx` (the map itself, drawn on a canvas). Which images a page works on: `ImagesChooser.tsx`, `useImages.ts`. |
+| Enlarging one image | `backend/app/services/training_upscale.py`: `Enlarger`, `enlarge_plainly`. The network of LocalSR: `training_pulse.py` (by Hermes Reisner, MIT licence, unchanged). |
+| All images, and the map of them | `backend/app/services/training_enhance.py`: `compare`, `check`, `make`, `Pictures`, `_one_map` |
+| Tiles | `backend/app/services/training_map.py`: `maps`, `tile`; `web_meta` and `web_tile` for the Digital Twin |
+| In the Digital Twin | `frontend/lib/enhancedMaps.ts`, `frontend/app/fields/[id]/digital-twin/page.tsx`, `enhancedMap` in `components/cesium/CesiumViewer.tsx`, `LayerControls.tsx` and `SurveyImageryLayer.tsx` |
+| API routes (admins) | `backend/app/routers/training_labels.py`, listed in 6.1 |
+| Tests | `backend/tests/test_training_enhance.py`; with the real networks: `test_training_networks.py` |
+
+### 3.29 Training OP: labels
+
+**What it does.** An admin outlines the weeds in the cut images, by hand and with the help of AI. The page Annotate shows the field with the state of every image, and opens one image after the other on the whole screen.
+
+- **Drawing:** polygons (click the corners, or draw freehand) and boxes; corners can be moved, added and removed, and a part can be added to a label or cut away from it. Undo and redo. Keys for everything (press `?`). It also works with a finger on a phone or tablet.
+- **AI outline:** click on a plant, and its outline is proposed (`training_ai.outline`): by SAM 2.1 when that model is there, else by the green around the click. Shift + click adds a part, a right click takes one away, and a box drawn around it catches a large plant. When it isn't clear what is meant - a leaf or the plant - the keys + and − make the outline larger or smaller.
+- **One label for all maps:** a label belongs to a square of the field. The editor can show the photo, the enhanced photo, each band and each index of the same square, and the label lies on the plant in all of them. Its corners are kept in the pixels of the image as it was cut; for an enhanced image they are multiplied (`_scaled`).
+- **Done:** an image counts when a person says "Done", also when there is no weed in it. Only those get into YOLO and COCO: an image nobody looked at would teach a model that there is nothing in it.
+- **The AI looks for more** (`label_all`, `find`): for plants like those that are outlined (YOLOE-26, `Similar`), or with a model that was trained here (`Trained`). Its finds are shown apart ("To check"), never replace what a person drew, and count only after "Done". YOLOE finds plants well, but can't tell a weed from the crop; so the finds are weighed by the colour and texture of their leaves against the other plants in the outlined images (`_Leaves`).
+- **Saved by itself** a moment after each change. When somebody else or the AI changed the same image meanwhile, both are kept (`revision`, `Changed`; `saver.ts`).
+- **The files** are in `<orthophoto>_Labels/` next to the images: `json/` (the form of X-AnyLabeling and LabelMe; these count), and written from them `yolo/`, `coco.json` and `classes.txt`. The folder can be worked on in X-AnyLabeling, too. What AgroTwin doesn't know in its files stays as it is.
+- **Download:** the labels alone, or a dataset: the finished images of one map with their labels as YOLO (polygons or boxes), COCO and JSON, split into images to train and to test with (`dataset`). The test images are whole patches of the field (`split`), because an image next to a training image shows the same plants.
+- **Import:** labels from X-AnyLabeling, LabelMe, YOLO (with `classes.txt`) and COCO, also as a ZIP (`bring_in`).
+- The labels stay when the images are deleted, and belong to them again when the same images are cut again.
+
+| Part | Code |
+|---|---|
+| Page (admins) | `frontend/app/training/annotate/page.tsx`, and in `frontend/components/training/annotate/`: `Annotate.tsx` (the overview, the AI run), `Editor.tsx` (one image), `Stage.tsx` (the drawing on it), `EditorParts.tsx` (its tools and lists), `ClassList.tsx`, `FindHow.tsx`, `LabelFiles.tsx` (download, import), `saver.ts`, `shapes.ts`, `geometry.ts` |
+| The labels | `backend/app/services/training_labels.py`: `Project`, `Shape`, `Labels`, `yolo_lines`, `coco`, `split`, `dataset`, `bring_in`, `without_doubles` |
+| With AI | `backend/app/services/training_ai.py`: `outline`, `find`, `label_all`, `Similar`, `Trained`, `_Leaves`. The models leave the graphics card when nobody used them for 5 minutes (`KEEP_LOADED_S`). |
+| API routes (admins) | `backend/app/routers/training_labels.py`, listed in 6.1 |
+| Tests | `backend/tests/test_training_labels.py`, `test_training_ai.py`, `test_training_routes.py`; with the real networks: `test_training_networks.py` |
+
+### 3.30 Training OP: AI models, jobs and training
+
+**What it does.** The page AI models fetches the open-source models the other pages use. The page Train a model makes a YOLO model from the finished images, which then labels the rest.
+
+- **Nothing is fetched by itself.** AgroTwin works without the models, and without internet once they are there. A file is downloaded when an admin presses Download, from its makers' page on GitHub, in the version named in `training_models.CATALOGUE`. It is used only when its SHA-256 is the expected one. A broken download goes on where it stopped. On a computer without internet the file can be copied into `data/models/training/` by hand. The licences are in the [README](../README.md) ("AI models of Training OP").
+- **What they need:** PyTorch and, for all but the two that enhance, Ultralytics 8.4 or newer. `setup.sh` and `setup.ps1` install both; on a computer set up before this was added, run setup once more. The page says so where something is missing (`package_problem`).
+- **Training** (`training_learn`): starts from YOLO26n-seg, on the finished images of one or more orthophotos. Small parts of large images are used when the graphics card has little memory (`SIDES`), and as many images at once as fit in it. A fifth of the images, in whole patches of the field, is kept back to test the model. The page shows how many weeds it found there and how many of its finds were right, and says when the test was too small to mean much.
+- **As a process of its own:** it gives back all memory at its end, and can be stopped at any time. It ends by itself when AgroTwin does.
+- **The model** is in `data/models/training/<name>/`: `best.pt`, for Ultralytics YOLO on any computer, and `model.json`, which says what it learned from. It only looks at images of the kind it knows, and sees them as large as those (`Trained`).
+- **One job at a time** (`training_jobs`): enhancing, labelling and training wait in line, and can be stopped on the page. Cutting has a line of its own. **The map of a flight goes first:** these jobs wait while one is made, and `job_runner` begins it only when they have given the GPU's memory back (`make_room`), because the crop-health maps get finer with more free memory. A training is ended for that time, and goes on from its last round. Clicks on the Annotate page are worked out by the processor meanwhile. With 12 GB of GPU memory or more, the jobs also run beside OpenDroneMap, and leave 6 GB of it free (`gpu_room`); they then wait only for the quick map and for the steps after OpenDroneMap.
+- **While a job works with images**, they, their flight, its field and its farmer's account can't be deleted (`check_unused`).
+- A restart of the backend ends these jobs and forgets them; nothing half-made is left.
+
+| Part | Code |
+|---|---|
+| Pages (admins) | `frontend/app/training/learn/page.tsx` with `components/training/Learn.tsx`; `frontend/app/training/models/page.tsx` with `ModelFiles.tsx`; a running job: `JobPanel.tsx` |
+| The model files | `backend/app/services/training_models.py`: `CATALOGUE`, `listing`, `download`, `cancel`, `need`, `delete`, `package_problem` |
+| Jobs | `backend/app/services/training_jobs.py`: `start`, `stop`, `report`, `check_unused`; who gets the GPU: `flight_on_gpu`, `make_room`, `gpu_room` |
+| Training | `backend/app/services/training_learn.py`: `check`, `learn`, `_Set` (the images and labels as YOLO wants them), `_in_own_process`, `_main` (the process), `models`, `model`, `delete` |
+| API routes (admins) | `backend/app/routers/training_models.py`, listed in 6.1 |
+| Tests | `backend/tests/test_training_models.py`, `test_training_jobs.py`, `test_training_learn.py`, `test_training_routes.py`; with the real networks: `test_training_networks.py` |
 
 ---
 
@@ -1138,6 +1208,47 @@ Access rules: the `fields`, `surveys` and `analysis` routes need a signed-in use
 | `GET /api/training/{where}/{source_id}/sets/{name}/images/{file}` | `get_image` | 3.27 |
 | `DELETE /api/training/{where}/{source_id}/sets/{name}` | `delete_set` | 3.27 |
 
+**`backend/app/routers/training_labels.py`** (admins only): what is done with the images of one orthophoto, all sets with the same squares together. `{images}` stands for `/api/training/{where}/{source_id}/groups/{group}`.
+
+| Route | Function | Feature |
+|---|---|---|
+| `GET {images}/jobs/{kind}` | `get_job` | 3.30 |
+| `GET {images}/compare?name=&method=&scale=` | `compare` | 3.28 |
+| `POST {images}/enhance` | `enhance` | 3.28 |
+| `GET {images}/maps` | `list_maps` | 3.28 |
+| `GET {images}/maps/{map_id}/tiles/{zoom}/{column}/{row}` | `get_tile` | 3.28 |
+| `GET {images}/maps/{map_id}/web/tilemeta.json` | `get_web_meta` | 3.28 |
+| `GET {images}/maps/{map_id}/web/{zoom}/{column}/{row}.webp` | `get_web_tile` | 3.28 |
+| `GET {images}/labels` | `get_labels_overview` | 3.29 |
+| `GET {images}/labels/images/{name}` | `get_labels` | 3.29 |
+| `PUT {images}/labels/images/{name}` | `save_labels` | 3.29 |
+| `PUT {images}/labels/classes` | `set_classes` | 3.29 |
+| `POST {images}/labels/finish` | `finish` | 3.29 |
+| `DELETE {images}/labels/ai` | `drop_ai_labels` | 3.29 |
+| `GET {images}/labels/map` | `get_labels_on_map` | 3.29 |
+| `POST {images}/labels/import` | `import_labels` | 3.29 |
+| `GET {images}/labels/download` | `download_labels` | 3.29 |
+| `GET {images}/dataset?set=&val_percent=&boxes=` | `download_dataset` | 3.29 |
+| `POST {images}/outline` | `outline` | 3.29 |
+| `POST {images}/find` | `find` | 3.29 |
+| `POST {images}/label-all` | `label_all` | 3.29 |
+
+**`backend/app/routers/training_models.py`** (admins only)
+
+| Route | Function | Feature |
+|---|---|---|
+| `GET /api/training/models` | `list_models` | 3.30 |
+| `POST /api/training/models/{model_id}/download` | `download_model` | 3.30 |
+| `DELETE /api/training/models/{model_id}/download` | `cancel_download` | 3.30 |
+| `DELETE /api/training/models/{model_id}` | `delete_model` | 3.30 |
+| `GET /api/training/projects` | `list_projects` | 3.30 |
+| `GET /api/training/learned` | `list_learned` | 3.30 |
+| `GET /api/training/learned/job` | `get_learn_job` | 3.30 |
+| `POST /api/training/learned` | `learn` | 3.30 |
+| `GET /api/training/learned/{name}/download` | `download_learned` | 3.30 |
+| `DELETE /api/training/learned/{name}` | `delete_learned` | 3.30 |
+| `POST /api/training/jobs/{job_id}/stop` | `stop_job` | 3.30 |
+
 **`backend/app/routers/health.py`**
 
 | Route | Function | Feature |
@@ -1202,9 +1313,18 @@ Services in `backend/app/services/`:
 | `storage_service.py` | Files on disk: safe writes, paths, thumbnails. | 3.6, 3.23 |
 | `survey_service.py` | Photos into flights, the outline from the photos, deleting a flight's files. | 3.5, 3.6 |
 | `tile_service.py` | Map tiles. | 3.14 |
+| `training_ai.py` | Training OP: the outline of a plant somebody clicked on, and looking for more plants in all images. | 3.29 |
+| `training_enhance.py` | Training OP: makes the images larger and clearer, and puts them together to one map. | 3.28 |
+| `training_jobs.py` | Training OP: its jobs in memory, one after the other; a flight's map goes first. | 3.30 |
+| `training_labels.py` | Training OP: the labels of the images, as JSON, YOLO and COCO; datasets; labels from other programs. | 3.29 |
+| `training_learn.py` | Training OP: trains a YOLO model on the labels, in a process of its own. | 3.30 |
 | `training_line.py` | Training OP: the field line the images are cut inside, and choosing another one. | 3.27 |
+| `training_map.py` | Training OP: the orthophoto and the enhanced maps as tiles, drawn when somebody looks. | 3.28 |
+| `training_models.py` | Training OP: the AI models that can be downloaded, and checking their files. | 3.30 |
 | `training_orthophotos.py` | Training OP: orthophotos added from a disk, their indices, and the jobs that cut them. | 3.27 |
+| `training_pulse.py` | Training OP: the network of LocalSR (by Hermes Reisner, MIT licence). | 3.28 |
 | `training_service.py` | Training OP: cuts an orthophoto into square images for labelling. | 3.27 |
+| `training_upscale.py` | Training OP: makes one image 2 or 4 times larger, with an AI or without. | 3.28 |
 | `vision_service.py` | Greenness of RGB photos. | 3.12 |
 | `weather_service.py` | Flight weather and spray weather. | 3.20 |
 | `weed_service.py` | Crop rows, canopy and weed candidates. | 3.13 |
@@ -1291,6 +1411,8 @@ data/
     Training/<orthophoto>_RGB/, <orthophoto>_TIF/, <orthophoto>_NIR/, <orthophoto>_NIR_TIF/, ...
                                    square images for labelling, tiles.csv, dataset.json (3.27)
     Training/boundary.geojson      the field line chosen for them, when it is not the flight's own
+    Training/<orthophoto>_RGB_LocalSR_x2/   the enhanced images, and stitched.tif: all of them in one map (3.28)
+    Training/<orthophoto>_Labels/  the labels: json/, yolo/, coco.json, classes.txt (3.29)
   surveys/<survey id>/
     rgb/                           uploaded photos
     outputs/                       maps of flights made before results/ existed
@@ -1298,13 +1420,14 @@ data/
     imports/<asset id>/            imported files
   training/<name>/                 an orthophoto added from a disk (<name>.tif), its bands and indices
                                    (<name>_NIR.tif, ...), boundary.geojson (the field line), and the images cut
-                                   from them (3.27)
+                                   from them, enhanced images and labels (3.27 to 3.29)
   field-files/
     tiles/<survey id>/<layer>/     map tiles
     models/<survey id>/            3D model and point cloud
     splats/<survey id>/            splat models
-  cache/                           thumbnails and previews (made again when needed)
+  cache/                           thumbnails, previews and reduced maps (made again when needed)
   models/                          trained detector models (none by default)
+    training/                      Training OP: the downloaded AI models, and <name>/ for each one trained here (3.30)
   reference/us_counties.json.gz    US county boundaries
   splats/<survey id>/              splat training work files
 ```
@@ -1329,6 +1452,7 @@ Photos from DJI mission folders on a drive are registered where they are, not co
 | `test_crop_service.py` | The cropped copies: pixels, outline, jobs, pictures, ZIP, API; the full maps stay as they were | 3.10 |
 | `test_gcp_file.py` | Reading GCP files; moving a map onto the points | 3.11 |
 | `test_gcp_service.py` | Finding targets; the outline that takes them in | 3.5, 3.11 |
+| `test_gpu.py` | Loading the GPU's libraries doesn't change how the processor calculates | 3.26 |
 | `test_limits.py` | The RAM and GPU limits: saved and default values, reading the memory (also in Slurm jobs), the GPU share, the quick map's size, jobs waiting for memory, who may change them | 3.26 |
 | `test_mosaic_service.py` | Quick map geometry | 3.8 |
 | `test_odm_service.py` | The detailed-map job, without running Docker; its memory limit and out-of-memory messages | 3.9, 3.26 |
@@ -1341,10 +1465,20 @@ Photos from DJI mission folders on a drive are registered where they are, not co
 | `test_results_folder.py` | The results folders' names and numbers; the detailed map's PDF report | 3.9, 6.6 |
 | `test_storage_paths.py` | Stored paths after the project moves | 4.4 |
 | `test_tile_splats_spz.py` | The splat file writer | 3.17 |
+| `test_training_ai.py` | Training OP: the outline from a click, looking for more plants, runs over all images, models that know other images; with stand-ins for the networks | 3.29 |
 | `test_training_bands.py` | Training OP: the bands and indices on the same squares as the RGB map, on a made-up field with plants at known places; enlarging, one decision for all maps, maps cut or added later, a map that lies off, grey pictures | 3.27 |
+| `test_training_enhance.py` | Training OP: the enhanced images and their map lie where the photo does, without lines between them; comparing, stopping, tiles, maps without coordinates | 3.28 |
+| `test_training_jobs.py` | Training OP: jobs in line, stopping them, errors, a flight's map goes first and finds the GPU free, what a job uses can't be deleted | 3.30 |
+| `test_training_labels.py` | Training OP: labels fit every map; YOLO, COCO and JSON say the same; two people at once; the dataset's split; labels from other programs | 3.29 |
+| `test_training_learn.py` | Training OP: what a model learns from, the test images, the process and its end, going on after a flight's map; with a stand-in for the training | 3.30 |
 | `test_training_line.py` | Training OP: the field line of a flight and of an orthophoto from a disk, with the same images from both; drawing it, files, a field's line, what is refused; indices made from added bands | 3.27 |
+| `test_training_models.py` | Training OP: downloading the model files from a web server on this computer: broken connections, wrong files, stopping, files copied by hand | 3.30 |
+| `test_training_networks.py` | Training OP with the real AI models, where their files are on the computer (1 to 2 minutes, GPU); what is missing is left out, nothing is downloaded. `AGROTWIN_TEST_MODELS` names another folder with the files. | 3.28 to 3.30 |
+| `test_training_routes.py` | Training OP: every address is for admins only; labels, ZIPs, jobs, maps and models over the web | 3.28 to 3.30 |
 | `test_training_service.py` | Training OP: every part of the map gets into an image, positions, edges, the outline, empty images, layers, the JPG and TIFF folders and their names, labels kept, the ZIP, orthophotos from a disk, who may use it | 3.27 |
 | `test_weed_service.py` | Rows, canopy and weed candidates | 3.13 |
+
+`training_field.py` is not a test: it makes the small field with weeds that the tests of 3.28 to 3.30 use.
 
 **Mobile app.** Jest tests in `mobile/tests/`. Run `npm test` in `mobile/`.
 
@@ -1370,7 +1504,12 @@ Photos from DJI mission folders on a drive are registered where they are, not co
 | `/flight-guide` | `frontend/app/flight-guide/page.tsx` | How to fly | Signed in |
 | `/settings` | `frontend/app/settings/page.tsx` | Account and installation settings; the RAM and GPU limits (admins) | Signed in |
 | `/queue` | `frontend/app/queue/page.tsx` | The processing queue | Staff |
-| `/training` | `frontend/app/training/page.tsx` | Training OP: orthophotos cut into images for labelling | Admins |
+| `/training` | `frontend/app/training/page.tsx` | Training OP, Cut images: orthophotos cut into images for labelling | Admins |
+| `/training/enhance` | `frontend/app/training/enhance/page.tsx` | Training OP, Enhance: images made larger and clearer | Admins |
+| `/training/map` | `frontend/app/training/map/page.tsx` | Training OP, Map: the enhanced map beside the orthophoto, with the labels | Admins |
+| `/training/annotate` | `frontend/app/training/annotate/page.tsx` | Training OP, Annotate: outlining the weeds, by hand and with AI | Admins |
+| `/training/learn` | `frontend/app/training/learn/page.tsx` | Training OP, Train a model | Admins |
+| `/training/models` | `frontend/app/training/models/page.tsx` | Training OP, AI models: what is on this computer, and downloading | Admins |
 | `/users` | `frontend/app/users/page.tsx` | Accounts | Admins |
 
 File routes (not pages): `/tiles/...`, `/models/...` and `/splats/...` (`frontend/app/tiles/[...path]/route.ts` and the two like it), and `/auth/handoff` (`frontend/app/auth/handoff/route.ts`).

@@ -20,9 +20,10 @@ pycolmap>=3.11
 plyfile>=1.0
 scipy>=1.13
 
-# Trained detector plug-in (data/models/<name>/manifest.json, framework "ultralytics").
+# Trained detector plug-in (data/models/<name>/manifest.json, framework "ultralytics"),
+# and the AI help of Training OP (SAM 2.1, YOLOE and YOLO26: 8.4 knows all three).
 # ultralytics depends on opencv-python, which would shadow the headless build the
 # API uses; after installing, run:
 #   uv pip uninstall --python backend\.venv-gpu\Scripts\python.exe opencv-python
 #   uv pip install  --python backend\.venv-gpu\Scripts\python.exe --reinstall --no-deps opencv-python-headless
-ultralytics>=8.3
+ultralytics>=8.4

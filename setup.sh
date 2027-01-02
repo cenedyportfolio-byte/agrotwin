@@ -123,9 +123,10 @@ test_backend_env() {
 }
 
 test_gpu_extras() {
+  # Training OP's AI help needs Ultralytics 8.4 (backend/requirements-gpu.txt)
   local py="$1"
   [ -x "$py" ] || return 1
-  with_nv_libs "$py" "$py" -c "import gsplat, pycolmap, plyfile, ultralytics, cv2, torch, sys; sys.exit(0 if torch.cuda.is_available() else 1)" >/dev/null 2>&1
+  with_nv_libs "$py" "$py" -c "import gsplat, pycolmap, plyfile, ultralytics, cv2, torch, sys; sys.exit(0 if torch.cuda.is_available() and tuple(int(n) for n in ultralytics.__version__.split('.')[:2]) >= (8, 4) else 1)" >/dev/null 2>&1
 }
 
 pkg_install() {

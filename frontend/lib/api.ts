@@ -25,11 +25,26 @@ import type {
   SurveyAvailability,
   SurveyImage,
   Corner,
+  EnhanceMethod,
+  FindSettings,
+  ImageLabels,
+  LabelClass,
+  LabelShape,
+  LabelsOnMap,
+  LabelsOverview,
+  LearnedModel,
+  PlantOutline,
   TrainingEstimate,
   TrainingFlight,
+  TrainingImagesId,
+  TrainingJob,
   TrainingLineOnMap,
+  TrainingMapLayer,
+  TrainingModelFile,
   TrainingOptions,
   TrainingOrthophoto,
+  TrainingProject,
+  TrainingShown,
   TrainingSource,
   TrainingWhere,
   User,
@@ -87,9 +102,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
-function postJson<T>(path: string, body: unknown): Promise<T> {
+function postJson<T>(path: string, body: unknown, method = "POST"): Promise<T> {
   return request<T>(path, {
-    method: "POST",
+    method,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
@@ -139,6 +154,80 @@ async function addOrthophoto(
 
 function trainingUrl(where: TrainingWhere, id: string): string {
   return `/api/training/${where}/${encodeURIComponent(id)}`;
+}
+
+/** Cut images of the same squares (a "group"): enhancing, the map, labels. */
+function imagesUrl({ where, source_id, group }: TrainingImagesId): string {
+  return `${trainingUrl(where, source_id)}/groups/${encodeURIComponent(group)}`;
+}
+
+/** Somebody else, or the AI, changed the labels of this image meanwhile. `now`: as they are. */
+export class LabelsChanged extends Error {
+  constructor(readonly now: ImageLabels) {
+    super("The labels of this image were changed meanwhile.");
+  }
+}
+
+async function saveLabels(
+  images: TrainingImagesId,
+  name: string,
+  labels: { shapes: LabelShape[]; checked: boolean; revision: string },
+): Promise<ImageLabels> {
+  const url = `${imagesUrl(images)}/labels/images/${encodeURIComponent(name)}`;
+  const res = await fetch(url, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(labels),
+  });
+  if (res.status === 409) throw new LabelsChanged(((await res.json()) as { now: ImageLabels }).now);
+  if (res.status === 401) toSignIn(url);
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw new ApiError(typeof body?.detail === "string" ? body.detail : `Not saved (${res.status})`, res.status);
+  return body as ImageLabels;
+}
+
+/** A part of an image, enlarged with `method`: as a picture's address. */
+async function compareWays(
+  images: TrainingImagesId,
+  part: { name: string; method: EnhanceMethod; scale: number; x: number; y: number; size: number },
+): Promise<string> {
+  const res = await fetch(`${imagesUrl(images)}/compare?${new URLSearchParams(Object.entries(part).map(([k, v]) => [k, String(v)]))}`);
+  if (!res.ok) throw new ApiError((await res.json().catch(() => null))?.detail ?? `Not possible (${res.status})`, res.status);
+  const blob = await res.blob();
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
+/** Files of labels in one request: the server takes 1,000 parts at most. */
+const LABEL_FILES = 500;
+
+export interface ImportedLabels {
+  /** Images that got labels. */
+  images: number;
+  /** Images that had some already. */
+  kept: number;
+  /** Files of other images. */
+  unknown: number;
+  shapes: number;
+}
+
+/** Label files of another program. A YOLO file says only the number of a class: classes.txt goes along with each batch. */
+async function importLabels(images: TrainingImagesId, files: File[], replace: boolean): Promise<ImportedLabels> {
+  const classes = files.filter((f) => f.name.toLowerCase() === "classes.txt");
+  const others = files.filter((f) => !classes.includes(f));
+  const sum: ImportedLabels = { images: 0, kept: 0, unknown: 0, shapes: 0 };
+  for (let i = 0; i < Math.max(1, others.length); i += LABEL_FILES) {
+    const form = new FormData();
+    for (const file of [...classes, ...others.slice(i, i + LABEL_FILES)]) form.append("files", file);
+    form.append("replace", String(replace));
+    const got = await request<ImportedLabels>(`${imagesUrl(images)}/labels/import`, { method: "POST", body: form });
+    for (const key of Object.keys(sum) as (keyof ImportedLabels)[]) sum[key] += got[key];
+  }
+  return sum;
 }
 
 /** A job is still being worked on by the backend (poll it). */
@@ -353,5 +442,78 @@ export const api = {
     `${trainingUrl(where, id)}/sets/${encodeURIComponent(name)}/images/${encodeURIComponent(file)}?${
       small ? "small=true&" : ""
     }v=${encodeURIComponent(version)}`,
+
+  // --- Training OP: all cut images, AI models, enhancing, maps, labels ---
+  listTrainingProjects: () => request<TrainingProject[]>("/api/training/projects"),
+  listTrainingModels: () => request<TrainingModelFile[]>("/api/training/models"),
+  downloadTrainingModel: (id: string) => request<TrainingModelFile[]>(`/api/training/models/${id}/download`, { method: "POST" }),
+  cancelTrainingModel: (id: string) => request<void>(`/api/training/models/${id}/download`, { method: "DELETE" }),
+  deleteTrainingModel: (id: string) => request<void>(`/api/training/models/${id}`, { method: "DELETE" }),
+  stopTrainingJob: (id: string) => request<void>(`/api/training/jobs/${id}/stop`, { method: "POST" }),
+  getImagesJob: (images: TrainingImagesId, kind: "enhance" | "label") =>
+    request<TrainingJob | null>(`${imagesUrl(images)}/jobs/${kind}`),
+  compareWays,
+  enhanceImages: (images: TrainingImagesId, method: EnhanceMethod, scale: number) =>
+    postJson<TrainingJob>(`${imagesUrl(images)}/enhance`, { method, scale }),
+  listTrainingMaps: (images: TrainingImagesId) => request<TrainingMapLayer[]>(`${imagesUrl(images)}/maps`),
+  trainingMapTileUrl: (images: TrainingImagesId, map: TrainingMapLayer, zoom: number, column: number, row: number) =>
+    `${imagesUrl(images)}/maps/${encodeURIComponent(map.id)}/tiles/${zoom}/${column}/${row}?v=${map.version}`,
+  /** For the field's own map: the folder of the tiles and their tilemeta.json. */
+  trainingWebTilesUrl: (images: TrainingImagesId, mapId: string) =>
+    `${imagesUrl(images)}/maps/${encodeURIComponent(mapId)}/web`,
+  /** An image in all its pixels, as a browser can show it. */
+  shownImageUrl: ({ where, source_id }: TrainingImagesId, set: TrainingShown, image: string) =>
+    `${trainingUrl(where, source_id)}/sets/${encodeURIComponent(set.name)}/images/${encodeURIComponent(
+      `${image}.${set.format}`,
+    )}?shown=true&v=${encodeURIComponent(set.made_at)}`,
+
+  getLabelsOverview: (images: TrainingImagesId) => request<LabelsOverview>(`${imagesUrl(images)}/labels`),
+  getLabels: (images: TrainingImagesId, name: string) =>
+    request<ImageLabels>(`${imagesUrl(images)}/labels/images/${encodeURIComponent(name)}`),
+  saveLabels,
+  /** `was`: the class's name until now; null: a new one. */
+  setLabelClasses: (images: TrainingImagesId, classes: (Omit<LabelClass, "shapes"> & { was: string | null })[]) =>
+    postJson<LabelsOverview>(`${imagesUrl(images)}/labels/classes`, classes, "PUT"),
+  /** Images with labels drawn by hand count as done. */
+  finishLabels: (images: TrainingImagesId) =>
+    postJson<{ changed: number }>(`${imagesUrl(images)}/labels/finish`, { names: null }),
+  /** Removes what the AI drew and nobody has looked at. */
+  dropAiLabels: (images: TrainingImagesId) =>
+    request<{ changed: number }>(`${imagesUrl(images)}/labels/ai`, { method: "DELETE" }),
+  getLabelsOnMap: (images: TrainingImagesId) => request<LabelsOnMap>(`${imagesUrl(images)}/labels/map`),
+  importLabels,
+  labelsZipUrl: (images: TrainingImagesId) => `${imagesUrl(images)}/labels/download`,
+  datasetZipUrl: (images: TrainingImagesId, set: string, valPercent: number, boxes: boolean) =>
+    `${imagesUrl(images)}/dataset?${new URLSearchParams({ set, val_percent: String(valPercent), boxes: String(boxes) })}`,
+  /** The plant at these points (1: on it, 0: not part of it), or in the box. */
+  outlinePlant: (
+    images: TrainingImagesId,
+    ask: { name: string; points: [number, number, 0 | 1][]; box: [number, number, number, number] | null; set_name: string },
+    signal?: AbortSignal,
+  ) =>
+    request<PlantOutline>(`${imagesUrl(images)}/outline`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(ask),
+      signal,
+    }),
+  findInImage: (images: TrainingImagesId, name: string, settings: FindSettings) =>
+    postJson<LabelShape[]>(`${imagesUrl(images)}/find`, { name, ...settings }),
+  labelAllImages: (images: TrainingImagesId, settings: FindSettings) =>
+    postJson<TrainingJob>(`${imagesUrl(images)}/label-all`, settings),
+
+  listLearnedModels: () => request<LearnedModel[]>("/api/training/learned"),
+  getLearnJob: () => request<TrainingJob | null>("/api/training/learned/job"),
+  learnModel: (ask: {
+    name: string;
+    projects: TrainingImagesId[];
+    layer: string;
+    method: EnhanceMethod | null;
+    scale: number;
+    rounds: number;
+  }) => postJson<TrainingJob>("/api/training/learned", ask),
+  learnedModelUrl: (name: string) => `/api/training/learned/${encodeURIComponent(name)}/download`,
+  deleteLearnedModel: (name: string) =>
+    request<void>(`/api/training/learned/${encodeURIComponent(name)}`, { method: "DELETE" }),
   assetPreviewUrl: (surveyId: string, assetId: string) => `/api/surveys/${surveyId}/assets/${assetId}/preview`,
 };

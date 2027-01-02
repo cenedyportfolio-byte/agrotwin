@@ -48,6 +48,10 @@ def _preload_nvidia_libs() -> None:
         for sp in site.getsitepackages():
             for libdir in sorted(glob.glob(f"{sp}/nvidia/*/lib")):
                 for so in sorted(glob.glob(f"{libdir}/*.so*")):
+                    if "nvblas" in so:
+                        # it takes the place of the processor's own matrix functions, and they then
+                        # return nothing but zeros, or end the program: nobody here asks for that
+                        continue
                     try:
                         ctypes.CDLL(so, mode=ctypes.RTLD_GLOBAL)
                     except OSError:

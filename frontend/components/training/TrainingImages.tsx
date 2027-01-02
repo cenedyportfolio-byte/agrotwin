@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
 import { ChevronDown, Grid3x3, Loader2 } from "lucide-react";
@@ -14,6 +14,7 @@ import { Input } from "@/components/ui/input";
 import { FieldLine } from "./FieldLine";
 import { TrainingSets } from "./TrainingSets";
 import { SELECT } from "./styles";
+import { useImagesChanged } from "./useImages";
 
 const SIZES = [512, 640, 1024, 2048];
 const SMALLEST = 256;
@@ -121,11 +122,10 @@ export function TrainingImages({ where, id }: { where: TrainingWhere; id: string
   const busy = isJobActive(job);
   const cutting = job?.steps[0]?.key === "training_tiles"; // a flight's job can also be the making of its map
   // a job just finished: there may be a new set (the next one gets another name), or a new map
+  const changed = useEffectEvent(useImagesChanged());
   useEffect(() => {
-    if (busy) return;
-    qc.invalidateQueries({ queryKey: ["training-source", where, id] });
-    qc.invalidateQueries({ queryKey: ["training-estimate", where, id] });
-  }, [busy, qc, where, id]);
+    if (!busy) changed();
+  }, [busy, where, id]);
   const make = useMutation({
     mutationFn: (options: TrainingOptions) => api.makeTrainingSet(where, id, options),
     onSuccess: (queued) => qc.setQueryData(["training-job", where, id], queued),

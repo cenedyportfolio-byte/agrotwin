@@ -47,6 +47,13 @@ STEP_LABELS = {
     "gcp_align": "Lining the map up with your surveyed points",
     "crop_maps": "Cropping the maps to the field outline",
     "training_tiles": "Cutting the map into training images",
+    "training_enhance": "Enhancing the images and putting them together",
+    "training_overviews": "Getting the map ready to look at",
+    "training_examples": "Learning what to look for",
+    "training_label": "Looking for it in the images",
+    "training_dataset": "Getting the labelled images ready",
+    "training_learn": "Training the model",
+    "training_test": "Testing it on images it has not seen",
     "odm_prepare": "Getting the photos ready",
     "odm_reconstruction": "3D reconstruction of the field (the long part)",
     "odm_import": "Drawing the detailed map",
@@ -73,6 +80,13 @@ STEP_WEIGHTS = {
     "odm_bands": 4,
     "detailed_analysis": 3,
     "detailed_ready": 0,
+    "training_enhance": 85,
+    "training_overviews": 15,
+    "training_examples": 5,
+    "training_label": 95,
+    "training_dataset": 2,
+    "training_learn": 96,
+    "training_test": 2,
 }
 
 
@@ -399,7 +413,7 @@ def run_detailed_pipeline(db: Session, job: models.ProcessingJob) -> None:
     as a hand-imported run: detailed orthophoto, elevation, 3D model, band
     orthophotos on its cameras, GCP targets, and the analysis on the best map.
     The quick results stay in place until this succeeds."""
-    from app.services import notify_service, odm_service
+    from app.services import notify_service, odm_service, training_jobs
 
     survey = job.survey
     # resume only a run that was cut off; otherwise start clean, next to the
@@ -426,6 +440,7 @@ def run_detailed_pipeline(db: Session, job: models.ProcessingJob) -> None:
     odm_service.drop_photo_copies(project)
     odm_service.drop_old_run(survey.id)
     _complete(db, job, "odm_import")
+    training_jobs.make_room()  # on a large GPU, Training OP works beside OpenDroneMap
 
     db.refresh(survey)
     build_photogrammetry_products(db, survey)

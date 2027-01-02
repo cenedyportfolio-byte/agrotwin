@@ -1,14 +1,12 @@
 "use client";
 
 import { useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
-import { Grid3x3 } from "lucide-react";
 import { cn } from "cn";
 import { api } from "@/lib/api";
 import { serverDay } from "@/lib/serverTime";
 import type { TrainingWhere } from "@/lib/types";
-import { useMe } from "@/lib/useMe";
-import { AppShell } from "@/components/layout/AppShell";
 import { AddedOrthophotos } from "@/components/training/AddedOrthophotos";
 import { TrainingImages } from "@/components/training/TrainingImages";
 import { SELECT } from "@/components/training/styles";
@@ -18,36 +16,18 @@ const TABS: { where: TrainingWhere; label: string }[] = [
   { where: "orthophotos", label: "From my disk" },
 ];
 
-/** Admins: cuts orthophotos into square images for labelling and training
- * (backend training_service, training_orthophotos). */
-export default function TrainingPage() {
-  const { isAdmin, isPending } = useMe();
-  return (
-    <AppShell>
-      <div className="mx-auto max-w-4xl px-4 py-5 sm:px-6 sm:py-8 space-y-6">
-        <div>
-          <h1 className="flex items-center gap-2 text-xl sm:text-2xl font-semibold">
-            <Grid3x3 size={22} className="text-brand" /> Training OP
-          </h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Cut an orthophoto into square images, ready to label and to train a model with. Its bands and vegetation
-            indices are cut on the same squares, so a label fits them all. The orthophoto itself is never changed.
-          </p>
-        </div>
-        {isAdmin ? (
-          <Training />
-        ) : (
-          !isPending && <p className="text-sm text-muted-foreground">Only an admin can make training images.</p>
-        )}
-      </div>
-    </AppShell>
-  );
-}
-
-function Training() {
-  const [where, setWhere] = useState<TrainingWhere>("flights");
+/** Cuts orthophotos into square images for labelling and training
+ * (backend training_service, training_orthophotos). `?from=flights&id=…`: that one is chosen. */
+export default function CutPage() {
+  const params = useSearchParams();
+  const from = params.get("from") === "orthophotos" ? "orthophotos" : "flights";
+  const [where, setWhere] = useState<TrainingWhere>(from);
   // what was chosen under each tab; null: the newest
-  const [chosen, setChosen] = useState<Record<TrainingWhere, string | null>>({ flights: null, orthophotos: null });
+  const [chosen, setChosen] = useState<Record<TrainingWhere, string | null>>({
+    flights: null,
+    orthophotos: null,
+    [from]: params.get("id"),
+  });
   const flights = useQuery({ queryKey: ["training-flights"], queryFn: api.listTrainingFlights });
   const orthophotos = useQuery({ queryKey: ["training-orthophotos"], queryFn: api.listTrainingOrthophotos });
   const list = where === "flights" ? flights : orthophotos;
@@ -55,7 +35,11 @@ function Training() {
   const choose = (next: string | null) => setChosen((c) => ({ ...c, [where]: next }));
 
   return (
-    <>
+    <div className="max-w-4xl space-y-5">
+      <p className="text-sm text-muted-foreground">
+        Cut an orthophoto into square images, ready to label and to train a model with. Its bands and vegetation indices
+        are cut on the same squares, so a label fits them all. The orthophoto itself is never changed.
+      </p>
       <section className="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="font-semibold text-sm">1. Orthophoto</h2>
@@ -103,6 +87,6 @@ function Training() {
         </div>
       </section>
       {id && <TrainingImages key={`${where} ${id}`} where={where} id={id} />}
-    </>
+    </div>
   );
 }

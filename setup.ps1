@@ -238,9 +238,10 @@ function Test-BackendEnv([string]$PyExe, [switch]$RequireCuda) {
 }
 
 function Test-GpuExtras([string]$PyExe) {
+  # Training OP's AI help needs Ultralytics 8.4 (backend/requirements-gpu.txt)
   if (-not (Test-Path $PyExe)) { return $false }
   $ErrorActionPreference = "Continue"
-  & $PyExe -c "import gsplat, pycolmap, plyfile, ultralytics, cv2, torch, sys; sys.exit(0 if torch.cuda.is_available() else 1)" 2>$null | Out-Null
+  & $PyExe -c "import gsplat, pycolmap, plyfile, ultralytics, cv2, torch, sys; sys.exit(0 if torch.cuda.is_available() and tuple(int(n) for n in ultralytics.__version__.split('.')[:2]) >= (8, 4) else 1)" 2>$null | Out-Null
   $ok = ($LASTEXITCODE -eq 0)
   $ErrorActionPreference = "Stop"
   return $ok

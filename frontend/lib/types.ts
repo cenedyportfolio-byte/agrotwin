@@ -395,8 +395,186 @@ export interface TrainingSet {
   /** How many pixels its plants are off their place in the RGB images; null: not measured. */
   shift_px: number | null;
   options: TrainingOptions;
+  /** Made larger by an AI, from another set (backend training_enhance). */
+  enhanced: { method: EnhanceMethod; scale: number; made_from: string | null } | null;
+  /** The map its images were put together to. */
+  stitched: { x: number; y: number; width: number; height: number; size_bytes: number } | null;
   /** File names of a few of its images. */
   samples: string[];
+}
+
+/** The ways to make images larger (backend training_upscale.METHODS). */
+export type EnhanceMethod = "localsr" | "realesrgan" | "bicubic";
+
+/** The file of an AI model Training OP can use (backend training_models). */
+export interface TrainingModelFile {
+  id: "localsr" | "realesrgan" | "sam" | "yoloe" | "yolo";
+  name: string;
+  use: "enhance" | "label" | "train";
+  about: string;
+  file: string;
+  url: string;
+  size_bytes: number;
+  licence: string;
+  credit: string | null;
+  state: "missing" | "downloading" | "ready" | "damaged";
+  received_bytes: number;
+  /** Why the last download ended. */
+  error: string | null;
+  /** Why this computer can't use it. */
+  problem: string | null;
+}
+
+/** How far the labels of an image are. check: an AI drew some, and nobody has looked at them yet. */
+export type LabelState = "open" | "started" | "check" | "done";
+
+/** A kind of images a group can be looked at in: the photo, the enhanced photo, NIR ... */
+export interface TrainingShown {
+  /** Of the set. */
+  name: string;
+  layer: string;
+  format: "jpg" | "png" | "tif";
+  /** How much larger its images are than the labels' pixels. */
+  scale: number;
+  method: EnhanceMethod | null;
+  title: string;
+  made_at: string;
+}
+
+/** Cut images of the same squares, whatever map they show: they share their labels. */
+export interface TrainingImagesId {
+  where: TrainingWhere;
+  source_id: string;
+  group: string;
+}
+
+export interface TrainingProject extends TrainingImagesId {
+  source_name: string;
+  /** A flight's. */
+  field_id: string | null;
+  images: number;
+  /** Pixels of an image's side, in which the labels are. */
+  size: number;
+  gsd_cm: number | null;
+  counts: Record<LabelState, number>;
+  /** In the finished images. */
+  shapes: number;
+  shapes_all: number;
+  classes: string[];
+  shown: TrainingShown[];
+}
+
+/** A job of Training OP that is not a flight's (backend training_jobs). */
+export interface TrainingJob extends ProcessingJob {
+  kind: "enhance" | "label" | "learn";
+  result: Record<string, number | string>;
+}
+
+/** A map made of these images, or the one they were cut from: where it lies in the orthophoto's pixels. */
+export interface TrainingMapLayer {
+  id: string;
+  method: EnhanceMethod | null;
+  scale: number;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  gsd_cm: number | null;
+  size_bytes: number;
+  version: string;
+}
+
+/** A label: corners in the pixels of the image as it was cut. */
+export interface LabelShape {
+  label: string;
+  type: "polygon" | "rectangle";
+  points: [number, number][];
+  /** Drawn by a model, and not looked at yet. */
+  ai: boolean;
+  /** How sure the model was, 0 to 1. */
+  score: number | null;
+  /** What another program keeps with it: sent back as it came. */
+  more: Record<string, unknown>;
+}
+
+export interface ImageLabels {
+  name: string;
+  shapes: LabelShape[];
+  /** A person says it is finished. */
+  checked: boolean;
+  state: LabelState;
+  revision: string;
+  /** Labels of a kind AgroTwin doesn't show: they stay in the file. */
+  others: number;
+}
+
+export interface LabelClass {
+  name: string;
+  color: string;
+  shapes: number;
+}
+
+export interface LabelledImage {
+  name: string;
+  row: number;
+  column: number;
+  /** Its corner in the map. */
+  x: number;
+  y: number;
+  state: LabelState;
+  shapes: number;
+}
+
+export interface LabelsOverview {
+  group: string;
+  folder: string;
+  /** There are label files. */
+  started: boolean;
+  size: number;
+  gsd_cm: number | null;
+  shown: TrainingShown[];
+  classes: LabelClass[];
+  counts: Record<LabelState, number>;
+  images: LabelledImage[];
+}
+
+/** All labels in the orthophoto's pixels: [class, 1 if an AI drew it and nobody looked, x1, y1, x2, y2, ...]. */
+export interface LabelsOnMap {
+  classes: { name: string; color: string }[];
+  shapes: number[][];
+}
+
+/** The plant at a click: its outline, and other outlines that could be meant, the smallest first. */
+export interface PlantOutline {
+  by: "sam" | "colour";
+  best: number;
+  outlines: [number, number][][];
+}
+
+/** How the AI looks for weeds. */
+export interface FindSettings {
+  /** similar: to those outlined already; model: with one that was trained here. */
+  how: "similar" | "model";
+  model: string | null;
+  confidence: number;
+}
+
+/** A model trained here on one's own labels (backend training_learn). */
+export interface LearnedModel {
+  name: string;
+  made_at: string;
+  classes: string[];
+  pictures: { layer: string; method: EnhanceMethod | null; scale: number; title: string; gsd_cm: number | null; px: number };
+  sources: { group: string; title?: string; images: number }[];
+  images: { train: number; test: number; without: number };
+  shapes: { train: number; test: number };
+  /** False: it was tested on the images it learned from. */
+  own_test: boolean;
+  result: { precision: number; recall: number; map50: number; map: number; confidence: number; rounds: number };
+  seconds: number;
+  base: string;
+  licence: string;
+  size_bytes: number;
 }
 
 /** The field line images are cut inside of (backend training_line). */

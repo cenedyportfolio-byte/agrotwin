@@ -1,4 +1,4 @@
-"""One ZIP of files that are already on disk, made while it is sent.
+"""One ZIP of files that are already on disk (or small ones from memory), made while it is sent.
 
 Nothing is written to the server's disk, the download starts at once, and its
 size is known beforehand, so the browser can show how far it is. (Python's
@@ -13,6 +13,7 @@ every current unzip reads.
 
 from __future__ import annotations
 
+import io
 import struct
 import time
 import zlib
@@ -34,7 +35,7 @@ FILE_MODE = 0o100644 << 16  # a file everybody may read: what a ZIP made on Unix
 @dataclass
 class _Entry:
     name: bytes
-    path: Path
+    path: Path | None  # None: it is not on the disk
     file: BinaryIO | None  # None: opened each time it is read
     size: int
     stamp: tuple[int, int]  # time and date, as MS-DOS packs them
@@ -102,18 +103,22 @@ def _directory(entries: list[_Entry], start: int) -> bytes:
 
 class ZipStream:
     """Iterate over it (once) for the ZIP's bytes, `size` of them in all.
-    `files`: the name in the ZIP and the file. They are opened now, so a file
-    that is replaced while the ZIP is being sent is still sent as it was.
+    `files`: the name in the ZIP and the file, or its content. They are opened
+    now, so a file that is replaced while the ZIP is being sent is still sent as it was.
     `hold_open` False: for thousands of files (a program may only have so many
     open) that are not replaced."""
 
-    def __init__(self, files: list[tuple[str, Path]], hold_open: bool = True):
+    def __init__(self, files: list[tuple[str, Path | bytes]], hold_open: bool = True):
         self._entries: list[_Entry] = []
         position = 0
+        now = time.time()
         for name, path in files:
-            file = path.open("rb") if hold_open else None
-            size = file.seek(0, 2) if file else path.stat().st_size
-            entry = _Entry(name.encode(), path, file, size, _dos_stamp(path.stat().st_mtime), position)
+            if isinstance(path, bytes):
+                entry = _Entry(name.encode(), None, io.BytesIO(path), len(path), _dos_stamp(now), position)
+            else:
+                file = path.open("rb") if hold_open else None
+                size = file.seek(0, 2) if file else path.stat().st_size
+                entry = _Entry(name.encode(), path, file, size, _dos_stamp(path.stat().st_mtime), position)
             self._entries.append(entry)
             position += len(_header(entry)) + entry.size
         self._directory_start = position

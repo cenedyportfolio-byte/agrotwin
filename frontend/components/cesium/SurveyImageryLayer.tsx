@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import { setZoomFloor } from "@/lib/zoomFloor";
 
 export interface RasterAsset {
+  /** One picture of the whole map; "": it has only tiles. */
   previewUrl: string;
   bounds: [west: number, south: number, east: number, north: number];
   /** Base of an XYZ pyramid (…/tilemeta.json, {z}/{x}/{y}.<ext>) built by build_tiles.py. */
@@ -32,6 +33,8 @@ export interface SurveyImageryLayerProps {
   /** When set, layers drape onto this 3D Tileset (reality mesh) instead of the globe. */
   tileset?: any;
   orthomosaic: RasterAsset | null;
+  /** Training OP's map of enhanced photos, over the orthomosaic (lib/enhancedMaps). Shown when it is given. */
+  enhancedMap?: RasterAsset | null;
   ndvi: RasterAsset | null;
   ndre: RasterAsset | null;
   gndvi: RasterAsset | null;
@@ -80,6 +83,7 @@ async function providerFor(Cesium: any, asset: RasterAsset): Promise<{ provider:
       return { provider, gsd: meta.source_gsd_m ?? null };
     }
   }
+  if (!asset.previewUrl) throw new Error("This map has no coordinates, or is not there any more");
   const img = await new Promise<HTMLImageElement>((resolve, reject) => {
     const el = new Image();
     el.crossOrigin = "anonymous";
@@ -140,6 +144,7 @@ export function SurveyImageryLayer({
   ready,
   tileset = null,
   orthomosaic,
+  enhancedMap = null,
   ndvi,
   ndre,
   gndvi,
@@ -165,6 +170,7 @@ export function SurveyImageryLayer({
   showAlignmentCheck = false,
 }: SurveyImageryLayerProps) {
   useRasterLayer(viewer, Cesium, ready, tileset, orthomosaic, showOrthomosaic);
+  useRasterLayer(viewer, Cesium, ready, tileset, enhancedMap, true);
   useRasterLayer(viewer, Cesium, ready, tileset, ndvi, showNdvi);
   useRasterLayer(viewer, Cesium, ready, tileset, ndre, showNdre);
   useRasterLayer(viewer, Cesium, ready, tileset, gndvi, showGndvi);

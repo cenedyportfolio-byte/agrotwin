@@ -241,27 +241,52 @@ last admin. Switching an account off instead keeps everything.
    **Ask AI** button (above the zoom buttons): the places an answer talks
    about — problem spots, weed candidates, ground targets, parts of the field —
    get numbered pins, and tapping a number flies the map there.
-6. **Training OP** (`/training`, admins): cut an orthophoto into square images
-   (JPG, PNG or TIFF) for labelling and for training a model, such as a weed
-   detector. The orthophoto is a flight's map or a TIFF from your own disk, and
-   is never changed. Both have the same options. Choose the size, the overlap,
-   and the inside of the field line or the whole map; empty images are left out.
-   The field line is a flight's own, or for a file from your disk that of the
-   AgroTwin field on the same ground. **Show or change it** lays it on the map:
-   drag its corners, draw a new one, take another field's, or read a KML, KMZ or
-   GeoJSON file. It counts for these images only: the field's outline, its acres
-   and its crop health stay as they are.
-   Add the bands together with the RGB file from your disk, and AgroTwin makes
-   NDVI, NDRE and GNDVI from them, as it does for a flight.
-   The bands (Green, Red, Red Edge, NIR) and the vegetation indices are cut on
-   the same squares as the RGB map. Their maps have larger pixels, so they are
-   first enlarged to the RGB map's pixels; an index made from the RGB map alone
-   has those already. All maps then give the same number of images, with the
-   same names, the same size and the same ground: a label drawn on an RGB image
-   fits the same image of every other map. A table on the page checks this.
-   Each map gets two folders: `<orthophoto>_RGB` (JPG) and `<orthophoto>_TIF`,
-   `<orthophoto>_NIR` and `<orthophoto>_NIR_TIF`, and so on. They download as
-   one ZIP or one by one, with a table of where every image lies on the map.
+6. **Training OP** (`/training`, admins): from an orthophoto to labelled images
+   and a trained model, such as a weed detector. It has six pages, in the order
+   of the work. The orthophoto itself is never changed.
+   - **Cut images** (`/training`): square images (JPG, PNG or TIFF) of a
+     flight's map, or of a TIFF from your own disk. Both have the same options.
+     Choose the size, the overlap, and the inside of the field line or the whole
+     map; empty images are left out. The field line is a flight's own, or for a
+     file from your disk that of the AgroTwin field on the same ground. **Show or
+     change it** lays it on the map: drag its corners, draw a new one, take
+     another field's, or read a KML, KMZ or GeoJSON file. It counts for these
+     images only: the field's outline, its acres and its crop health stay as they
+     are. Add the bands together with the RGB file from your disk, and AgroTwin
+     makes NDVI, NDRE and GNDVI from them, as it does for a flight.
+     The bands (Green, Red, Red Edge, NIR) and the vegetation indices are cut on
+     the same squares as the RGB map. Their maps have larger pixels, so they are
+     first enlarged to the RGB map's pixels; an index made from the RGB map alone
+     has those already. All maps then give the same number of images, with the
+     same names, the same size and the same ground: a label drawn on an RGB image
+     fits the same image of every other map. A table on the page checks this.
+     Each map gets two folders: `<orthophoto>_RGB` (JPG) and `<orthophoto>_TIF`,
+     `<orthophoto>_NIR` and `<orthophoto>_NIR_TIF`, and so on. They download as
+     one ZIP or one by one, with a table of where every image lies on the map.
+   - **Enhance** (`/training/enhance`): makes the cut photos 2 or 4 times larger
+     and clearer with an open-source AI on this computer (LocalSR or
+     Real-ESRGAN), or larger in the normal way. Compare them on a few images
+     first. The larger images are a set of their own, and are put together again
+     to one map. Bands and indices are measurements, so they are left alone.
+   - **Map** (`/training/map`): the enhanced map beside the orthophoto, with a
+     line to drag between them, the squares of the images and all labels. A
+     flight's enhanced map is also a layer of its Digital Twin.
+   - **Annotate** (`/training/annotate`): outline the weeds in every image, with
+     polygons or boxes: click the corners, draw freehand, or click on a plant and
+     take the outline that is proposed. The list of classes can be changed at any
+     time. The labels are kept once for all maps, as JSON (the form of
+     X-AnyLabeling), YOLO TXT and COCO JSON. They download alone, or with the
+     images as a dataset that is split for training and testing. Labels made in
+     X-AnyLabeling, LabelMe, YOLO or COCO can be added. The AI can look for more
+     plants like the outlined ones, in one image or in all of them. What it finds
+     counts only after a person has checked it.
+   - **Train a model** (`/training/learn`): trains a small YOLO model on the
+     finished images, tests it on a part of the field it has not seen, and lets
+     it label the images that are left. It needs an NVIDIA GPU. The model is for
+     Training OP and for download; it never runs by itself on a flight.
+   - **AI models** (`/training/models`): the open-source models these pages use.
+     None comes with AgroTwin or is fetched by itself: an admin presses Download
+     once for each, and after that it works without internet.
 
 ## Mobile application
 
@@ -352,6 +377,24 @@ is off by default. The global 3D terrain is Esri World Elevation 3D
 (`NEXT_PUBLIC_TERRAIN=ellipsoid` disables it; the survey's own reconstructed
 terrain still renders). Your own products — orthomosaic, indices, 3D
 models, splats — are always served locally. Settings shows what is active.
+
+### AI models of Training OP
+
+They come from their makers' pages on GitHub and are checked (SHA-256) before
+they are used. Your photos and labels never leave the computer.
+
+| Model | What it does | Size | Licence |
+|---|---|---|---|
+| LocalSR Photo | Enhance | 8 MB | CC BY 4.0. Name it where you publish images made with it: "LocalSR models by Hermes Reisner (https://github.com/HerRei/localsr-models), CC BY 4.0" |
+| Real-ESRGAN x4plus | Enhance | 67 MB | BSD 3-Clause |
+| SAM 2.1 (small) | The outline of the plant you click on | 92 MB | Apache 2.0 |
+| YOLOE-26 | Looks for plants like the outlined ones | 79 MB | AGPL-3.0 |
+| YOLO26 nano | The start of a model of your own | 7 MB | AGPL-3.0. By the terms of its makers this covers every model trained from it, too |
+
+AGPL-3.0 is no problem for work inside the university. Who gives software with
+such a model to others, or offers it over a network, must publish the source
+code too, or buy a licence from Ultralytics. The labels and the datasets are
+yours: another model can be trained with them.
 
 ## Heavy pipelines (GPU, run from `backend/`)
 

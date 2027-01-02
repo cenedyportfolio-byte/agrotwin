@@ -40,6 +40,10 @@ file's name; for the quick and imported maps with that word behind it, as in
   Cutting again makes ..._RGB_2 and ..._TIF_2. Folders with the same number hold
   the same pieces under the same names, so a label made on a JPG fits the TIFF.
   Deleting a set leaves files it didn't make.
+
+What is made from the sets later lies next to them: larger pictures
+(training_enhance: <set>_LocalSR_x2/) and the labels (training_labels:
+<orthophoto>_Labels/, for all the sets with the same number).
 """
 
 from __future__ import annotations
@@ -81,6 +85,9 @@ RGB = ("RGB", "")  # the layers that give the pixel grid: a flight's RGB map, an
 ALONE = ("FALSE_COLOR", "DSM", "DTM")  # a flight's layers that are cut in their own pixels
 FORMATS = ("jpg", "png", "tif")
 IMAGES, TABLE, INFO = "images", "tiles.csv", "dataset.json"
+STITCHED = "stitched.tif"  # in a set made by training_enhance: its pictures, put together again
+UNFINISHED = (".part", ".making")  # the end of a folder's name while it is filled: here, by training_enhance
+LABELS, LABELS_INFO = "Labels", "project.json"  # training_labels: <group>_Labels/, and what it is for
 LINE = "boundary.geojson"  # next to the sets: the line chosen for this orthophoto
 MAX_TILES = 50_000
 MIN_FREE_BYTES = 2 * 1024**3  # the disk also holds the database
@@ -388,10 +395,9 @@ def estimate(source: Source, found: dict[str, Path], outline: dict | None, optio
         tiles = _grid(src, line, options)
         width, height, colour = src.width, src.height, _colours(src) == 3
     pieces = _fingerprint(found[first], line, options)
-    _, folders, joined = _names(source, options, first, colour, pieces)
-    already = [path.parent.name for path in sorted(source.root.glob(f"*/{INFO}")) if path.parent.suffix != ".part"
-               and (info := _info(path.parent)).get("pieces") == pieces
-               and info["options"]["layer"] in (options.layer, *options.also)]
+    _, names, joined = _names(source, options, first, colour, pieces)
+    already = [folder.name for folder in folders(source.root) if (info := _info(folder)).get("pieces") == pieces
+               and not info.get("enhanced") and info["options"]["layer"] in (options.layer, *options.also)]
     if joined:
         kept = len(_squares(joined))
     else:
@@ -407,7 +413,7 @@ def estimate(source: Source, found: dict[str, Path], outline: dict | None, optio
             c, d = min(c, mask.shape[1]), min(d, mask.shape[0])
             share = (total[d, c] - total[b, c] - total[d, a] + total[b, a]) / ((c - a) * (d - b))
             kept += not _too_empty(share * t.width * t.height / options.tile_px**2, options)
-    return {**_rows_columns(tiles), "images": kept, "left_out": len(tiles) - kept, "folders": list(folders.values()),
+    return {**_rows_columns(tiles), "images": kept, "left_out": len(tiles) - kept, "folders": list(names.values()),
             "joins": joined.name if joined else None, "already": already}
 
 
@@ -545,20 +551,31 @@ def _names(source: Source, options: Options, grid: str, colour: bool,
     file type, and one of the folders that are there already with the same
     pictures (None: there is none). `grid`: the layer whose pixels are used;
     `colour`: it shows colours. The folders get the first number where none of
-    the new ones exists, and all the others that exist hold the same `pieces`."""
+    the new ones exists, and all the others that exist, and the labels, belong to
+    the same `pieces`."""
     base = "_".join([source.label, *([WORD[options.kind]] if options.kind in ("quick", "imported") else ())])
     forms = ("jpg", "tif") if options.format == "both" else (options.format,)
     wanted = [(layer, form) for layer in dict.fromkeys((options.layer, *options.also)) for form in forms]
+    begin = base if grid in RGB else f"{base}_{grid}"
     layers = [layer for kind, layer in source.maps if kind == options.kind and layer not in ALONE] if grid in RGB else [grid]
     n = 1
     while True:
         number = f"_{n}" if n > 1 else ""
-        folders = {(layer, form): _folder(base, layer, form, colour) + number for layer in layers for form in FORMATS}
-        there = {key: source.root / name for key, name in folders.items() if (source.root / name).exists()}
-        if there.keys().isdisjoint(wanted) and all(_info(path).get("pieces") == pieces for path in there.values()):
-            begin = base if grid in RGB else f"{base}_{grid}"
-            return begin + number, {key: folders[key] for key in wanted}, next(iter(there.values()), None)
+        names = {(layer, form): _folder(base, layer, form, colour) + number for layer in layers for form in FORMATS}
+        there = {key: source.root / name for key, name in names.items() if (source.root / name).exists()}
+        if there.keys().isdisjoint(wanted) and all(_info(path).get("pieces") == pieces for path in there.values()) \
+                and labels_for(source.root, begin + number) in (None, pieces):
+            return begin + number, {key: names[key] for key in wanted}, next(iter(there.values()), None)
         n += 1
+
+
+def labels_for(root: Path, group: str) -> str | None:
+    """Which pieces (_fingerprint) the labels of this group belong to; None
+    without labels. They outlive the pictures: other ones must not get their name."""
+    try:
+        return json.loads((root / f"{group}_{LABELS}" / LABELS_INFO).read_text(encoding="utf-8"))["pieces"]
+    except (OSError, ValueError, LookupError, TypeError):
+        return None
 
 
 def run(source: Source, options: Options) -> None:
@@ -636,6 +653,8 @@ def make(source: Source, options: Options) -> list[str]:
                 "gsd_cm": _gsd_cm(grid), "crs": grid.crs.to_string() if grid.crs else None,
                 # map coordinates = transform * (x, y in the map's pixels): places a label on the field
                 "transform": list(grid.transform)[:6], "pieces": pieces,
+                # where the map, or the part inside the line, ends: what a picture has beyond that is a mirror image
+                "end": [max(t.x + t.width for t in tiles), max(t.y + t.height for t in tiles)],
             }
         for (layer, form), part in parts.items():
             key = layer, form
@@ -718,6 +737,17 @@ def _about(path: Path) -> dict:
 # ---------------------------------------------------------------------------
 
 
+def folders(root: Path) -> list[Path]:
+    """Those of the finished sets."""
+    return sorted(path.parent for path in root.glob(f"*/{INFO}") if path.parent.suffix not in UNFINISHED) \
+        if root.is_dir() else []
+
+
+def group_of(folder: Path, info: dict) -> str:
+    """What the names of the set's pictures begin with; sets with the same group have the same pictures."""
+    return info.get("group") or re.sub(r"_r\d+_c\d+\.\w+$", "", _files(folder)[0])
+
+
 def _files(folder: Path) -> list[str]:
     with (folder / TABLE).open(newline="", encoding="utf-8") as fh:
         return [row["file"] for row in csv.DictReader(fh)]
@@ -727,26 +757,25 @@ def sets(root: Path) -> list[dict]:
     """The sets in this folder. Those with the same `group` hold the same
     pictures of different maps or file types; the newest group comes first."""
     out = []
-    for path in root.glob(f"*/{INFO}") if root.is_dir() else ():
-        if path.parent.suffix == ".part":
-            continue
+    for folder in folders(root):
         try:
-            info = json.loads(path.read_text(encoding="utf-8"))
-            files = _files(path.parent)
-            there = set(os.listdir(path.parent / IMAGES))
+            info = json.loads((folder / INFO).read_text(encoding="utf-8"))
+            files = _files(folder)
+            there = set(os.listdir(folder / IMAGES))
             every = max(1, len(files) / SAMPLES)
             out.append({**{k: info[k] for k in ("made_at", "left_out", "size_bytes", "gsd_cm", "options")},
                         "images": sum(file in there for file in files),  # somebody may have deleted some by hand
                         **{k: info.get(k) for k in ("rows", "columns", "map_gsd_cm", "shift_px")},  # not in older sets
-                        "name": path.parent.name, "folder": str(path.parent),
-                        "group": info.get("group") or re.sub(r"_r\d+_c\d+\.\w+$", "", files[0]),
+                        "enhanced": info.get("enhanced"), "stitched": info.get("stitched"),  # by training_enhance
+                        "name": folder.name, "folder": str(folder),
+                        "group": group_of(folder, info),
                         "samples": [files[int(i * every)] for i in range(min(SAMPLES, len(files)))]})
         except (OSError, ValueError, LookupError, TypeError) as exc:  # edited by hand, or not one of ours
-            log.warning("training: %s cannot be read: %s", path, exc)
+            log.warning("training: %s cannot be read: %s", folder, exc)
     newest: dict[str, str] = {}
     for made in out:
         newest[made["group"]] = max(made["made_at"], newest.get(made["group"], ""))
-    out.sort(key=lambda s: (*layer_place(s["options"]["layer"]), s["options"]["format"]))
+    out.sort(key=lambda s: (bool(s["enhanced"]), *layer_place(s["options"]["layer"]), s["options"]["format"], s["name"]))
     return sorted(out, key=lambda s: (newest[s["group"]], s["group"]), reverse=True)
 
 
@@ -757,16 +786,15 @@ def layer_place(layer: str) -> tuple[int, str]:
 
 
 def together(root: Path, name: str) -> tuple[str, list[Path]]:
-    """The group of this set, and the folders of all its sets."""
-    made = sets(root)
+    """The group of this set, and the folders of all its sets (the enlarged ones are sent on their own)."""
+    made = [s for s in sets(root) if not s["enhanced"] or s["name"] == name]
     group = next((s["group"] for s in made if s["name"] == name), name)
     return group, [root / s["name"] for s in made if s["group"] == group]
 
 
 def find(root: Path, name: str) -> Path | None:
     """The folder of one of the sets; a name is never used as a path."""
-    return next((p.parent for p in root.glob(f"*/{INFO}") if p.parent.name == name and p.parent.suffix != ".part"), None) \
-        if root.is_dir() else None
+    return next((folder for folder in folders(root) if folder.name == name), None)
 
 
 def image(folder: Path, file: str) -> Path | None:
@@ -800,6 +828,33 @@ def thumbnail(folder: Path, path: Path) -> bytes:
     return out.getvalue()
 
 
+def read_picture(path: Path) -> np.ndarray:
+    """One of a set's pictures in colours, (height, width, 3) of 0-255. Of a
+    TIFF with measurements: its own lowest and highest as black and white."""
+    import rasterio
+    from PIL import Image
+
+    if path.suffix != ".tif":
+        return np.asarray(Image.open(path).convert("RGB"))
+    with rasterio.open(path) as src:
+        data = src.read()
+        if src.dtypes[0] != "uint8":
+            seen = where_seen(src, data)[0]
+            values = data[0][seen].astype(np.float32)
+            low, high = np.percentile(values, STRETCH) if values.size else (0, 1)
+            data = np.where(seen, np.clip((data[:1] - low) / max(high - low, 1e-9) * 255, 0, 255), 0).astype(np.uint8)
+    return np.moveaxis(data[:3] if len(data) >= 3 else np.repeat(data[:1], 3, axis=0), 0, -1)
+
+
+def as_picture(path: Path) -> bytes:
+    """A TIFF as WebP, in all its pixels."""
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.fromarray(np.ascontiguousarray(read_picture(path))).save(out, "WEBP", quality=92, method=2)
+    return out.getvalue()
+
+
 def archive_files(folders: list[Path]) -> list[tuple[str, Path]]:
     """What a ZIP of these sets holds: their folders, as they are on the disk."""
     return [(f"{folder.name}/{name}", folder / name) for folder in folders for name in (INFO, TABLE)] + [
@@ -812,7 +867,7 @@ def delete(folder: Path) -> int:
     then. Returns how many other files (labels, say) were left in it."""
     for file in _files(folder):
         (folder / IMAGES / file).unlink(missing_ok=True)
-    for name in (TABLE, INFO):
+    for name in (*((STITCHED, f"{STITCHED}.aux.xml") if _info(folder).get("stitched") else ()), TABLE, INFO):
         (folder / name).unlink(missing_ok=True)
     for path in (folder / IMAGES, folder):
         try:

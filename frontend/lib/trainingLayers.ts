@@ -1,6 +1,8 @@
 /** The maps of Training OP by layer (backend crop_service.LAYERS, training_orthophotos):
  * how people read their names, and which one a file from the disk seems to be. */
 
+import type { EnhanceMethod } from "@/lib/types";
+
 const NAMES: Record<string, string> = {
   "": "RGB", // an orthophoto from the disk
   GREEN: "Green",
@@ -13,6 +15,17 @@ const NAMES: Record<string, string> = {
 
 export function layerName(layer: string): string {
   return NAMES[layer] ?? layer.replaceAll("_", " ");
+}
+
+const WAYS: Record<EnhanceMethod, string> = {
+  localsr: "LocalSR (AI)",
+  realesrgan: "Real-ESRGAN (AI)",
+  bicubic: "Normal enlarging",
+};
+
+/** The way images were made larger. */
+export function wayName(method: EnhanceMethod | null): string {
+  return method ? WAYS[method] : "Enhanced";
 }
 
 /** "RGB, Green and NIR" */

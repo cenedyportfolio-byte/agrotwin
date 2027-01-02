@@ -1,6 +1,39 @@
-import { LayoutDashboard, Sprout, Camera, BarChart3, UploadCloud, Bot, Plane, Users, ListOrdered, Grid3x3 } from "lucide-react";
+import {
+  BarChart3,
+  Bot,
+  Camera,
+  Cpu,
+  GraduationCap,
+  Grid3x3,
+  LayoutDashboard,
+  ListOrdered,
+  Map as MapIcon,
+  Plane,
+  Scissors,
+  Sparkles,
+  Sprout,
+  SquarePen,
+  UploadCloud,
+  Users,
+} from "lucide-react";
 
-export const NAV_ITEMS: { href: string; label: string; icon: typeof Users; adminOnly?: boolean; staffOnly?: boolean }[] = [
+export interface NavItem {
+  href: string;
+  label: string;
+  icon: typeof Users;
+}
+
+/** What Training OP is made of: its pages, in the order of the work. */
+export const TRAINING_PAGES: NavItem[] = [
+  { href: "/training", label: "Cut images", icon: Scissors },
+  { href: "/training/enhance", label: "Enhance", icon: Sparkles },
+  { href: "/training/map", label: "Map", icon: MapIcon },
+  { href: "/training/annotate", label: "Annotate", icon: SquarePen },
+  { href: "/training/learn", label: "Train a model", icon: GraduationCap },
+  { href: "/training/models", label: "AI models", icon: Cpu },
+];
+
+export const NAV_ITEMS: (NavItem & { adminOnly?: boolean; staffOnly?: boolean; pages?: NavItem[] })[] = [
   { href: "/dashboard", label: "Home", icon: LayoutDashboard },
   { href: "/fields", label: "Fields", icon: Sprout },
   { href: "/surveys", label: "Flights", icon: Camera },
@@ -9,7 +42,7 @@ export const NAV_ITEMS: { href: string; label: string; icon: typeof Users; admin
   { href: "/flight-guide", label: "How to fly", icon: Plane },
   { href: "/ask-ai", label: "Ask AI", icon: Bot },
   { href: "/queue", label: "Queue", icon: ListOrdered, staffOnly: true },
-  { href: "/training", label: "Training OP", icon: Grid3x3, adminOnly: true },
+  { href: "/training", label: "Training OP", icon: Grid3x3, adminOnly: true, pages: TRAINING_PAGES },
   { href: "/users", label: "Users", icon: Users, adminOnly: true },
 ];
 

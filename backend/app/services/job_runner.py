@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 from app import models
 from app.config import settings
 from app.database import SessionLocal
-from app.services import processing_service, progress, queue_service
+from app.services import processing_service, progress, queue_service, training_jobs
 
 log = logging.getLogger(__name__)
 
@@ -102,6 +102,7 @@ def _run(job_id: str, pipeline: Pipeline, queue: str = "quick") -> None:
         if job is None or job.status in ENDED:
             return  # cancelled while it waited
         processing_service.start(db, job)
+        training_jobs.make_room()
         with progress.tracking(job.id, job.current_step):  # the progress bar's live share of the step
             pipeline(db, job)
         db.commit()

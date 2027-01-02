@@ -79,6 +79,8 @@ export interface CesiumViewerProps {
   images: SurveyImage[];
   detections: DetectionZone[];
   orthomosaic?: RasterAsset | null;
+  /** Training OP's map of enhanced photos, while it is switched on. */
+  enhancedMap?: RasterAsset | null;
   ndvi?: RasterAsset | null;
   ndre?: RasterAsset | null;
   gndvi?: RasterAsset | null;
@@ -123,6 +125,7 @@ export default function CesiumViewer({
   images,
   detections,
   orthomosaic = null,
+  enhancedMap = null,
   ndvi = null,
   ndre = null,
   gndvi = null,
@@ -399,6 +402,7 @@ export default function CesiumViewer({
         Cesium={Cesium}
         ready={ready}
         orthomosaic={orthomosaic}
+        enhancedMap={hideDrapes ? null : enhancedMap}
         ndvi={ndvi}
         ndre={ndre}
         gndvi={gndvi}

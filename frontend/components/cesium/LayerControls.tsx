@@ -66,6 +66,10 @@ export interface LayerControlsProps {
   hasQuickMap?: boolean;
   /** Where the NDVI/NDRE/GNDVI come from (photogrammetry_gpu = band orthophotos on the photogrammetric cameras). */
   indexSource?: string | null;
+  /** Maps of photos that Training OP enhanced (admins), one of them shown at a time. */
+  enhancedMaps?: { id: string; label: string }[];
+  enhancedMap?: string | null;
+  onEnhancedMap?: (id: string | null) => void;
 }
 
 const MAP_VERSIONS: { key: MapVersion; label: string; hint: string }[] = [
@@ -142,6 +146,9 @@ export function LayerControls({
   orthomosaicSource,
   hasQuickMap,
   indexSource,
+  enhancedMaps = [],
+  enhancedMap = null,
+  onEnhancedMap,
 }: LayerControlsProps) {
   const [open, setOpen] = useState(true);
 
@@ -230,6 +237,15 @@ export function LayerControls({
           {hasQuickMap && hasOrthomosaic && (
             <MapVersionSwitch value={mapVersion} onChange={setMapVersion} disabled={!showOrthomosaic} />
           )}
+          {enhancedMaps.map(({ id, label }) => (
+            <LayerToggle
+              key={id}
+              checked={enhancedMap === id}
+              onChange={() => onEnhancedMap?.(enhancedMap === id ? null : id)}
+              label={`Enhanced: ${label}`}
+              hint="The photo map made larger and clearer in Training OP, over the field photo map. For looking only: crop health is measured on the original"
+            />
+          ))}
           <LayerToggle
             checked={showNdvi}
             onChange={() => toggleLayer("ndvi")}

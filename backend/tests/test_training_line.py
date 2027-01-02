@@ -40,7 +40,15 @@ from rasterio.warp import transform
 from app import auth, models
 from app.database import SessionLocal
 from app.main import app
-from app.services import crop_service, processing_service, results_service, training_line, training_orthophotos, training_service
+from app.services import (
+    crop_service,
+    processing_service,
+    results_service,
+    training_jobs,
+    training_line,
+    training_orthophotos,
+    training_service,
+)
 from app.services.survey_service import update_field_boundary_from_images
 
 HERE = _TMP / "line"
@@ -269,14 +277,15 @@ def test_files(call):
 def test_limits(db, call, survey):
     at = "orthophotos/Turned"
     # not while pictures are cut inside it
-    job = models.ProcessingJob(survey_id="Turned", status="PROCESSING", current_step="training_tiles", steps_json="[]",
-                               created_at=processing_service.utcnow())
-    before, training_orthophotos._jobs["Turned"] = training_orthophotos._jobs["Turned"], job
+    job = training_jobs.Job("cut", "Turned", models.ProcessingJob(
+        survey_id="Turned", status="PROCESSING", current_step="training_tiles", steps_json="[]",
+        created_at=processing_service.utcnow()))
+    before, training_jobs._jobs["cut", "Turned"] = training_jobs._jobs["cut", "Turned"], job
     try:
         assert [call("PUT", f"{at}/line", json={}).status_code, call("DELETE", f"{at}/line").status_code,
                 call("POST", f"{at}/line/file", files={"file": b"x"}).status_code] == [409] * 3
     finally:
-        training_orthophotos._jobs["Turned"] = before
+        training_jobs._jobs["cut", "Turned"] = before
     for method, path in (("GET", f"{at}/line"), ("GET", f"{at}/line/picture"), ("PUT", f"{at}/line"), ("DELETE", f"{at}/line"),
                          ("POST", f"{at}/line/file"), ("POST", f"{at}/layers/NDVI")):
         assert call(method, path, "tom").status_code == 403, path

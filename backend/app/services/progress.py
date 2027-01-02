@@ -82,13 +82,13 @@ def part(lo: float, hi: float, label: str | None = None) -> Iterator[None]:
         _set(job_id, span[1], None)
 
 
-def report(done: int, total: int, unit: str = "") -> None:
-    """`done` of `total` units of the current part are finished."""
+def report(done: float, total: float, unit: str = "", said: str | None = None) -> None:
+    """`done` of `total` units of the current part are finished. `said`: what is shown instead of "3 of 10 images"."""
     job_id = _job()
     if job_id is None or total <= 0:
         return
     lo, hi, label = _local.parts[-1]
-    count = f"{min(done, total):,} of {total:,} {unit}".strip()
+    count = said or f"{min(done, total):,} of {total:,} {unit}".strip()
     _set(job_id, lo + (hi - lo) * min(done, total) / total, f"{label} - {count}" if label else count)
     _mind_memory(job_id)
 

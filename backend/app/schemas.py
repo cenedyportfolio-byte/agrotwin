@@ -310,6 +310,13 @@ class TrainingMapOut(BaseModel):
     grid: str  # the layer whose pixels it is cut in: maps with the same one show the same squares
 
 
+class TrainingEnhancedOut(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+    method: str  # localsr | realesrgan | bicubic (training_upscale.METHODS)
+    scale: int
+    made_from: str | None = Field(None, alias="from", serialization_alias="made_from")  # the set
+
+
 class TrainingSetOut(BaseModel):
     name: str
     folder: str
@@ -324,6 +331,8 @@ class TrainingSetOut(BaseModel):
     map_gsd_cm: float | None = None  # of the map: larger when it was enlarged to the RGB map's pixels
     shift_px: float | None = None  # how far its plants are off their place in the RGB images; None: not measured
     options: TrainingOptions
+    enhanced: TrainingEnhancedOut | None = None  # made larger by an AI, from another set
+    stitched: dict[str, int] | None = None  # the map its pictures were put together to: its place and size
     samples: list[str]  # GET .../sets/{name}/images/{sample}
 
 
@@ -385,6 +394,231 @@ class TrainingEstimateOut(BaseModel):
 class TrainingDeletedOut(BaseModel):
     deleted: str
     files_left: int  # labels and the like, still in the folder
+
+
+# ── Training OP: AI models, enhancing, labels ────────────────────────────────
+
+
+class TrainingModelFileOut(BaseModel):
+    """The file of an AI model Training OP can use (training_models.CATALOGUE)."""
+
+    id: str
+    name: str
+    use: Literal["enhance", "label", "train"]
+    about: str
+    file: str
+    url: str
+    size_bytes: int
+    licence: str
+    credit: str | None = None
+    state: Literal["missing", "downloading", "ready", "damaged"]
+    received_bytes: int = 0
+    error: str | None = None  # why the last download ended
+    problem: str | None = None  # why this computer can't use it
+
+
+class TrainingShownOut(BaseModel):
+    """A kind of pictures a group can be looked at in."""
+
+    name: str  # of the set
+    layer: str
+    format: str
+    scale: int  # how much larger its pictures are than the labels' pixels
+    method: str | None = None  # the AI that made them larger
+    title: str
+    made_at: str
+
+
+class TrainingGroupOut(BaseModel):
+    """Pictures of the same squares, and how far their labels are."""
+
+    group: str
+    images: int
+    size: int  # pixels of a picture's side, in which the labels are
+    gsd_cm: float | None = None
+    counts: dict[str, int]  # open | started | check | done
+    shapes: int  # in the finished ones
+    shapes_all: int
+    classes: list[str]
+    shown: list[TrainingShownOut]
+
+
+class TrainingProjectOut(TrainingGroupOut):
+    """A group, and the flight or orthophoto it is from."""
+
+    where: Literal["flights", "orthophotos"]
+    source_id: str
+    source_name: str
+    field_id: str | None = None  # a flight's
+
+
+class TrainingEnhanceIn(BaseModel):
+    method: str
+    scale: Literal[2, 4] = 2
+    format: Literal["jpg", "png"] = "jpg"
+    quality: int = Field(95, ge=50, le=100)
+
+
+class TrainingMapLayerOut(BaseModel):
+    """A map for the page "Map" (training_map.maps), and where it lies in the orthophoto's pixels."""
+
+    id: str
+    method: str | None = None
+    scale: int
+    left: int
+    top: int
+    width: int
+    height: int
+    gsd_cm: float | None = None
+    size_bytes: int
+    version: str
+
+
+Pixel = Annotated[float, Field(ge=-100_000, le=100_000)]
+
+
+class TrainingShape(BaseModel):
+    """A label: corners in the pixels of the picture as it was cut."""
+
+    label: str = Field(min_length=1, max_length=60)
+    type: Literal["polygon", "rectangle"] = "polygon"
+    points: list[tuple[Pixel, Pixel]] = Field(min_length=3, max_length=5000)
+    ai: bool = False  # drawn by a model, not looked at yet
+    score: float | None = None  # how sure the model was
+    more: dict[str, Any] = {}  # what another program keeps with it: sent back as it came
+
+
+class TrainingLabelsOut(BaseModel):
+    name: str
+    shapes: list[TrainingShape]
+    checked: bool
+    state: str
+    revision: str
+    others: int  # labels of a kind AgroTwin doesn't show (circles, lines): they stay in the file
+
+
+class TrainingLabelsIn(BaseModel):
+    shapes: list[TrainingShape] = Field(max_length=5000)
+    checked: bool
+    revision: str | None = None  # of the labels this began with; None: whatever is there now
+
+
+class TrainingLabelsChangedOut(BaseModel):
+    """409: somebody else, or the AI, changed them meanwhile."""
+
+    detail: str
+    now: TrainingLabelsOut
+
+
+class TrainingClassIn(BaseModel):
+    name: str = Field(max_length=200)
+    color: str
+    was: str | None = None  # its name until now; None: a new one
+
+
+class TrainingClassOut(BaseModel):
+    name: str
+    color: str
+    shapes: int
+
+
+class TrainingLabelImageOut(BaseModel):
+    name: str
+    row: int
+    column: int
+    x: int  # its corner in the map
+    y: int
+    state: Literal["open", "started", "check", "done"]
+    shapes: int
+
+
+class TrainingLabelsOverviewOut(BaseModel):
+    group: str
+    folder: str
+    started: bool
+    size: int
+    gsd_cm: float | None = None
+    shown: list[TrainingShownOut]
+    classes: list[TrainingClassOut]
+    counts: dict[str, int]
+    images: list[TrainingLabelImageOut]
+
+
+class TrainingNamesIn(BaseModel):
+    names: list[str] | None = None  # of pictures; None: all
+
+
+class TrainingChangedOut(BaseModel):
+    changed: int
+
+
+class TrainingImportOut(BaseModel):
+    images: int  # that got labels
+    kept: int  # that had some already
+    unknown: int  # files of other pictures
+    shapes: int
+
+
+class TrainingLabelsOnMapOut(BaseModel):
+    classes: list[dict[str, str]]
+    shapes: list[list[float]]  # [class, 1 when an AI drew it and nobody looked, x1, y1, x2, y2, ...] in the map's pixels
+
+
+class TrainingOutlineIn(BaseModel):
+    name: str  # of the picture
+    points: list[tuple[Pixel, Pixel, Literal[0, 1]]] = Field([], max_length=50)  # 1: on the plant, 0: not part of it
+    box: tuple[Pixel, Pixel, Pixel, Pixel] | None = None
+    set_name: str | None = None  # the pictures that are looked at
+    ai: bool = True  # False: by colour only
+
+
+class TrainingOutlineOut(BaseModel):
+    by: Literal["sam", "colour"]
+    best: int
+    outlines: list[list[tuple[float, float]]]  # the smallest first
+
+
+class TrainingFindIn(BaseModel):
+    how: Literal["similar", "model"]
+    model: str | None = None  # one of GET /api/training/learned
+    confidence: float = Field(0.35, ge=0.05, le=0.95)
+
+
+class TrainingFindOneIn(TrainingFindIn):
+    name: str
+
+
+class TrainingProjectIn(BaseModel):
+    where: Literal["flights", "orthophotos"]
+    source_id: str
+    group: str
+
+
+class TrainingLearnIn(BaseModel):
+    name: str = Field(max_length=200)
+    projects: list[TrainingProjectIn] = Field(min_length=1, max_length=100)
+    layer: str = "RGB"  # the kind of pictures it learns from
+    method: str | None = None
+    scale: int = 1
+    rounds: int = 100
+
+
+class TrainingLearnedOut(BaseModel):
+    """A model that was trained here (training_learn): its model.json."""
+
+    name: str
+    made_at: datetime
+    classes: list[str]
+    pictures: dict[str, Any]  # {layer, method, scale, title, gsd_cm, px}
+    sources: list[dict[str, Any]]  # [{group, title, images}]
+    images: dict[str, int]  # train, test, without (any weeds)
+    shapes: dict[str, int]  # train, test
+    own_test: bool  # False: it was tested on the pictures it learned from
+    result: dict[str, float]  # precision, recall, map50, map, confidence (to use it with), rounds
+    seconds: int
+    base: str
+    licence: str
+    size_bytes: int
 
 
 class DetectionZoneOut(BaseModel):
@@ -461,6 +695,13 @@ class ProcessingJobOut(BaseModel):
     # {"percent": 0-100 of all the job's work, "step_fraction": 0-1 of the step
     # under way, "detail": "Placing the photos on the map - 340 of 850 photos"}
     progress: dict[str, Any] | None = None
+
+
+class TrainingJobOut(ProcessingJobOut):
+    """A job of Training OP that is not in the database (training_jobs)."""
+
+    kind: str  # enhance | label | learn
+    result: dict[str, Any] = {}
 
 
 class QueueJobOut(BaseModel):

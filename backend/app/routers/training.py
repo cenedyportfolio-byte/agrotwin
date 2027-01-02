@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from app import auth, models, schemas
 from app.database import get_db
-from app.services import job_runner, processing_service, training_line, training_orthophotos, training_service
+from app.services import job_runner, processing_service, training_jobs, training_line, training_orthophotos, training_service
 from app.services.training_service import Options, Source, TrainingProblem
 
 router = APIRouter(prefix="/api/training", tags=["training"], dependencies=[Depends(auth.require_admin)])
@@ -259,7 +259,7 @@ def make_set(where: Where, payload: schemas.TrainingOptions, source: Source = De
             job = training_orthophotos.start(source, options)
     except TrainingProblem as exc:
         raise HTTPException(422, str(exc)) from exc
-    except (job_runner.JobAlreadyRunning, training_orthophotos.AlreadyRunning) as exc:
+    except (job_runner.JobAlreadyRunning, training_jobs.AlreadyRunning) as exc:
         raise HTTPException(409, BUSY) from exc
     return processing_service.job_to_dict(job)
 
@@ -285,21 +285,29 @@ def download_set(together: bool = False, folder: Path = Depends(_set), db: Sessi
 
 
 @router.get("/{where}/{source_id}/sets/{name}/images/{file}")
-def get_image(file: str, small: bool = False, folder: Path = Depends(_set)):
-    """One image of the set; `small`: a thumbnail of it."""
+def get_image(file: str, small: bool = False, shown: bool = False, folder: Path = Depends(_set)):
+    """One image of the set; `small`: a thumbnail of it; `shown`: a TIFF as a picture a browser can show."""
     path = training_service.image(folder, file)
     if path is None:
         raise HTTPException(404, "The set has no such image")
     if small:
         return Response(training_service.thumbnail(folder, path), media_type="image/webp",
                         headers={"Cache-Control": "private, max-age=86400"})
-    return FileResponse(path, media_type=MEDIA_TYPES[path.suffix])
+    if not shown:
+        return FileResponse(path, media_type=MEDIA_TYPES[path.suffix])
+    kept = {"Cache-Control": "private, max-age=86400"}  # the label editor fetches the next image before it is opened
+    if path.suffix == ".tif":
+        return Response(training_service.as_picture(path), media_type="image/webp", headers=kept)
+    return FileResponse(path, media_type=MEDIA_TYPES[path.suffix], headers=kept)
 
 
 @router.delete("/{where}/{source_id}/sets/{name}", response_model=schemas.TrainingDeletedOut)
 def delete_set(folder: Path = Depends(_set)):
-    """Deletes the set's images. Files somebody added to its folder stay."""
+    """Deletes the set's images. Files somebody added to its folder stay, and so do their labels (training_labels)."""
     try:
+        training_jobs.check_unused(folder)
         return {"deleted": folder.name, "files_left": training_service.delete(folder)}
+    except TrainingProblem as exc:
+        raise HTTPException(409, str(exc)) from exc
     except OSError as exc:
         raise HTTPException(409, IN_USE) from exc

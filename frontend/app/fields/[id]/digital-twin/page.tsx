@@ -15,7 +15,9 @@ import { GcpPanel } from "@/components/cesium/GcpPanel";
 import { AskMapPanel, isPhoneLayout } from "@/components/cesium/AskMapPanel";
 import { MethodBadge, MockDataBadge } from "@/components/dashboard/StatusPill";
 import { groupFrames } from "@/lib/frames";
+import { useEnhancedMaps } from "@/lib/enhancedMaps";
 import { QUICK, selectViewerAssets } from "@/lib/surveyAssets";
+import { useMe } from "@/lib/useMe";
 import { isWeedZone } from "@/lib/types";
 import { formatArea, HEALTH_EXPLAINER, pct } from "@/lib/farm";
 import type { CursorPosition } from "@/components/cesium/CesiumViewer";
@@ -222,6 +224,10 @@ export default function DigitalTwinPage({ params }: { params: Promise<{ id: stri
     () => selectViewerAssets(assets, (assetId) => api.assetPreviewUrl(surveyId as string, assetId)),
     [assets, surveyId]
   );
+  // Training OP's maps of enhanced photos; ?enhanced=<set> switches one on
+  const enhancedMaps = useEnhancedMaps(surveyId, useMe().isAdmin);
+  const [enhancedId, setEnhancedId] = useState(searchParams.get("enhanced"));
+  const enhancedMap = enhancedMaps.find((m) => m.id === enhancedId) ?? null;
   // the Layers panel's Quick / Detailed switch, when the flight has both photo maps
   const showQuick = mapVersion === "quick" && !!viewerAssets.orthomosaicQuick;
   const photoMap = showQuick ? viewerAssets.orthomosaicQuick : viewerAssets.orthomosaic;
@@ -245,6 +251,7 @@ export default function DigitalTwinPage({ params }: { params: Promise<{ id: stri
         images={frameAnchors}
         detections={detections}
         orthomosaic={photoMap}
+        enhancedMap={enhancedMap?.asset}
         ndvi={viewerAssets.ndvi}
         ndre={viewerAssets.ndre}
         gndvi={viewerAssets.gndvi}
@@ -361,6 +368,9 @@ export default function DigitalTwinPage({ params }: { params: Promise<{ id: stri
           orthomosaicSource={photoMapSource}
           hasQuickMap={!!viewerAssets.orthomosaicQuick}
           indexSource={viewerAssets.indexSource}
+          enhancedMaps={enhancedMaps}
+          enhancedMap={enhancedMap?.id ?? null}
+          onEnhancedMap={setEnhancedId}
         />
       </div>
 
